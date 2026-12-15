@@ -1,0 +1,6 @@
+{
+  "name": "ApexRange 3D — Entrenador de Puntería FPS",
+  "description": "Entrenador de puntería 3D en primera persona con sala de tiro, terminal interactivo, armas con retroceso dinámico y prueba de 2 minutos con esferas naranja.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

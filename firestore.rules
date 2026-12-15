@@ -1,0 +1,130 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidGlobalStats(gs) {
+      return gs is map &&
+        gs.keys().hasAll([
+          'totalScore',
+          'totalShots',
+          'totalHits',
+          'totalSessions',
+          'totalHeadshots',
+          'dayStreak'
+        ]) &&
+        gs.keys().hasOnly([
+          'totalScore',
+          'totalShots',
+          'totalHits',
+          'totalSessions',
+          'totalHeadshots',
+          'dayStreak',
+          'lastPlayedDate',
+          'lastSession'
+        ]) &&
+        gs.totalScore is int && gs.totalScore >= 0 &&
+        gs.totalShots is int && gs.totalShots >= 0 &&
+        gs.totalHits is int && gs.totalHits >= 0 &&
+        gs.totalSessions is int && gs.totalSessions >= 0 &&
+        gs.totalHeadshots is int && gs.totalHeadshots >= 0 &&
+        gs.dayStreak is int && gs.dayStreak >= 0 &&
+        (!('lastPlayedDate' in gs) || gs.lastPlayedDate == null || (gs.lastPlayedDate is string && gs.lastPlayedDate.size() <= 20)) &&
+        (!('lastSession' in gs) || gs.lastSession == null || (
+          gs.lastSession is map &&
+          gs.lastSession.keys().hasAll(['level', 'sessionIndex']) &&
+          gs.lastSession.keys().hasOnly(['level', 'sessionIndex']) &&
+          gs.lastSession.level is int && gs.lastSession.level >= 1 && gs.lastSession.level <= 5 &&
+          gs.lastSession.sessionIndex is int && gs.lastSession.sessionIndex >= 0 && gs.lastSession.sessionIndex <= 10
+        ));
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid',
+        'nickname',
+        'email',
+        'photoUrl',
+        'providers',
+        'recordsMap',
+        'globalStats',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'nickname',
+        'email',
+        'photoUrl',
+        'providers',
+        'recordsMap',
+        'globalStats',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == request.auth.uid &&
+      data.nickname is string && data.nickname.size() >= 2 && data.nickname.size() <= 32 &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+      data.photoUrl is string && data.photoUrl.size() <= 500 &&
+      data.providers is list && data.providers.size() >= 1 && data.providers.size() <= 4 && data.providers[0] is string &&
+      data.recordsMap is map && data.recordsMap.size() <= 40 &&
+      isValidGlobalStats(data.globalStats) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'photoUrl', 'providers', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['recordsMap', 'globalStats', 'providers', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'photoUrl', 'recordsMap', 'globalStats', 'providers', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+  }
+}
