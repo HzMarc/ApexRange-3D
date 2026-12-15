@@ -72,32 +72,33 @@ Cada arma cuenta con cadencia, retroceso de cámara/modelo, tiempo de recarga y 
 ## Estructura del proyecto
 
 ```text
-├── firebase-applet-config.json   # Configuración del proyecto Firebase
-├── firebase-blueprint.json       # Esquema de datos Firestore
-├── firestore.rules               # Reglas de seguridad de Firestore
-├── index.html                    # Entrada HTML y metadatos
-├── package.json                  # Dependencias y scripts
+├── .env.example                      # Plantilla de variables de entorno
+├── firebase-applet-config.example.json # Plantilla de configuración Firebase
+├── firebase-blueprint.json           # Esquema de datos Firestore
+├── firestore.rules                   # Reglas de seguridad de Firestore
+├── index.html                        # Entrada HTML y metadatos
+├── package.json                      # Dependencias y scripts
 └── src/
-    ├── App.tsx                   # Orquestación de estado, auth y motor 3D
-    ├── firebase.ts               # Inicialización de Firebase Auth y Firestore
+    ├── App.tsx                       # Orquestación de estado, auth y motor 3D
+    ├── firebase.ts                   # Inicialización de Firebase Auth y Firestore
     ├── components/
-    │   ├── AuthScreen.tsx        # Login, registro, verificación, Google e invitado
-    │   ├── Crosshair.tsx         # Mira dinámica, indicador de impacto y recarga
-    │   ├── GameHUD.tsx           # HUD en partida (munición, puntaje, tiempo)
-    │   ├── Overlays.tsx          # Menú principal, sala previa, pausa y resultados
+    │   ├── AuthScreen.tsx            # Login, registro, verificación, Google e invitado
+    │   ├── Crosshair.tsx             # Mira dinámica, indicador de impacto y recarga
+    │   ├── GameHUD.tsx               # HUD en partida (munición, puntaje, tiempo)
+    │   ├── Overlays.tsx              # Menú principal, sala previa, pausa y resultados
     │   └── SessionAnalyticsCharts.tsx # Gráficas Recharts por segundo
     ├── game/
-    │   ├── AimEngine.ts          # Escena Three.js, física de disparo y modos
-    │   ├── audio.ts              # Síntesis de sonido procedural
-    │   ├── levels.ts             # Configuración de los 5 niveles y 7 sesiones
-    │   ├── textures.ts           # Texturas procedurales de la arena
-    │   ├── weapons.ts            # Especificaciones de armas y retroceso
-    │   └── models/               # Modelos 3D (manos/armas y siluetas)
+    │   ├── AimEngine.ts              # Escena Three.js, física de disparo y modos
+    │   ├── audio.ts                  # Síntesis de sonido procedural
+    │   ├── levels.ts                 # Configuración de los 5 niveles y 7 sesiones
+    │   ├── textures.ts               # Texturas procedurales de la arena
+    │   ├── weapons.ts                # Especificaciones de armas y retroceso
+    │   └── models/                   # Modelos 3D (manos/armas y siluetas)
     ├── services/
-    │   ├── reportExport.ts       # Generación y descarga de informe HTML
-    │   └── userAccountService.ts # Lectura y guardado de perfiles en Firestore
+    │   ├── reportExport.ts           # Generación y descarga de informe HTML
+    │   └── userAccountService.ts     # Lectura y guardado de perfiles en Firestore
     └── types/
-        └── game.ts               # Tipos TypeScript compartidos
+        └── game.ts                   # Tipos TypeScript compartidos
 ```
 
 ---
@@ -109,10 +110,11 @@ Cada arma cuenta con cadencia, retroceso de cámara/modelo, tiempo de recarga y 
    npm install
    ```
 
-2. **Configurar Firebase**:
-   - Asegúrate de contar con la configuración válida en `firebase-applet-config.json`.
-   - En **Firebase Console → Authentication → Sign-in method**, habilita los proveedores **Correo electrónico/contraseña** y **Google**.
-   - Verifica que el dominio de ejecución (`localhost` o dominio de producción) figure en **Authorized domains**.
+2. **Configurar Firebase** (elige una de las dos opciones; `firebase-applet-config.json` y `.env` están ignorados por Git):
+   - **Opción A**: Copia `firebase-applet-config.example.json` a `firebase-applet-config.json` con los datos de tu proyecto Firebase.
+   - **Opción B**: Copia `.env.example` a `.env` y completa las variables `VITE_FIREBASE_*`.
+   - En **Firebase Console → Authentication → Sign-in method**, habilita **Correo electrónico/contraseña** y **Google**, y verifica que tu dominio (`localhost` o producción) esté en **Authorized domains**.
+   - En **Google Cloud Console → APIs & Services → Credentials**, restringe tu `apiKey` web por referentes HTTP (tus dominios) y a las APIs de Firebase.
 
 3. **Ejecutar en desarrollo**:
    ```bash
