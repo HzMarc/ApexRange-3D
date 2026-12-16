@@ -23,7 +23,9 @@ export function downloadCompleteReport(
   const secs = stats.duration % 60;
   const durationLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   const reactionLabel =
-    stats.avgReactionMs > 0 ? `${stats.avgReactionMs} ms` : 'Sin registros';
+    stats.avgReactionMs > 0
+      ? `${stats.avgReactionMs} ms (mín. ${stats.minReactionMs} ms · máx. ${stats.maxReactionMs} ms)`
+      : 'Sin registros';
 
   const recordKey = `${stats.level}-${stats.sessionIndex}`;
   const bestRecord = recordsMap[recordKey] ?? {
@@ -61,12 +63,12 @@ export function downloadCompleteReport(
     <tr><td>Nivel y Sesión</td><td>Nivel ${stats.level} — Sesión ${stats.sessionIndex + 1}: ${stats.sessionName} (${durationLabel} min)</td></tr>
     <tr><td>Arma utilizada</td><td>${weapon.name} (${weapon.caliber} · ${weapon.fireMode})</td></tr>
     <tr><td>Puntuación total</td><td><strong>${stats.score} pts</strong></td></tr>
-    <tr><td>Impactos / Fallos</td><td>${stats.hits} / ${stats.misses}</td></tr>
+    <tr><td>Impactos / Fallos (Ritmo)</td><td>${stats.hits} / ${stats.misses} (${stats.hitsPerMinute} impactos/min)</td></tr>
     <tr><td>Precisión</td><td>${Math.round(stats.accuracy)}%</td></tr>
     <tr><td>Headshots / Cuerpo</td><td>${stats.headshots} / ${stats.bodyHits}</td></tr>
     <tr><td>Tiempo sobre objetivo (Tracking)</td><td>${Math.round(stats.trackingPercent)}%</td></tr>
     <tr><td>Mejor racha</td><td>${stats.bestStreak}</td></tr>
-    <tr><td>Tiempo de reacción promedio</td><td>${reactionLabel}</td></tr>
+    <tr><td>Tiempo de reacción</td><td>${reactionLabel}</td></tr>
     <tr><td>Recargas realizadas</td><td>${stats.reloadsCount}</td></tr>
     <tr><td>Récord en esta sesión</td><td>${bestRecord.bestScore} pts (${Math.round(bestRecord.bestAccuracy)}%)</td></tr>
   </table>

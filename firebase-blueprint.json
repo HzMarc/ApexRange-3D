@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated ApexRange 3D player profile, provider links, per-session records, and global statistics.",
+      "description": "Authenticated ApexRange 3D player profile, provider links, per-session records, progression, and global statistics.",
       "type": "object",
       "properties": {
         "uid": {
@@ -42,6 +42,14 @@
           "type": "object",
           "description": "Aggregated player stats (totalScore, totalShots, totalHits, totalSessions, totalHeadshots, dayStreak, lastPlayedDate, lastSession)."
         },
+        "settings": {
+          "type": "object",
+          "description": "Persisted player settings (sensitivity, dpi, adsMultiplier, sensGame, crosshairScale, crosshairStyle, crosshairColor, crosshairThickness, crosshairLength, crosshairGap, crosshairCenterDot, crosshairOutline, crosshairDynamic, mapTheme, targetColor, showWeapon, fov, volume, muted)."
+        },
+        "progression": {
+          "type": "object",
+          "description": "Player XP, unlocked achievement IDs (max 24), daily date key, daily challenge metrics, and completed daily challenge IDs."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -64,12 +72,87 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LeaderboardProfile": {
+      "title": "LeaderboardProfile",
+      "description": "Public competitive ranking card with zero PII (only nickname, rank tier/score, mastery level, and per-session best scores).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Public display nickname.",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "rankId": {
+          "type": "string",
+          "description": "Calculated competitive rank tier identifier.",
+          "enum": ["hierro", "bronce", "plata", "oro", "platino", "diamante", "maestro", "apex"]
+        },
+        "rankScore": {
+          "type": "number",
+          "description": "Overall skill rating from 0 to 1000."
+        },
+        "totalScore": {
+          "type": "number",
+          "description": "Cumulative official score."
+        },
+        "totalSessions": {
+          "type": "number",
+          "description": "Total completed sessions."
+        },
+        "bestAccuracy": {
+          "type": "number",
+          "description": "Overall accuracy percentage (0-100)."
+        },
+        "playerLevel": {
+          "type": "number",
+          "description": "Mastery level derived from XP (1-999)."
+        },
+        "sessionScores": {
+          "type": "object",
+          "description": "Compact map of level-sessionIndex -> { score, accuracy, trackingPercent }."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit opt-in flag required for public leaderboard queries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "nickname",
+        "rankId",
+        "rankScore",
+        "totalScore",
+        "totalSessions",
+        "bestAccuracy",
+        "playerLevel",
+        "sessionScores",
+        "isPublic",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private player profile, records, and progress document strictly isolated to its verified owner."
+      "description": "Private player profile, records, progression, and settings strictly isolated to its verified owner."
+    },
+    "/leaderboardProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardProfile" },
+      "description": "Public non-PII competitive leaderboard entries readable by authenticated players and writable only by the verified owner."
     }
   }
 }

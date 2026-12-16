@@ -191,22 +191,22 @@ export class SoundEngine {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const boost = Math.min(streak, 10) * 38;
+    const boost = Math.min(streak, 10) * 32;
 
-    // Bright dual-harmonic helmet/crisp metallic dink
-    const freqs = [1380 + boost, 2070 + boost];
+    // Crisp dual-harmonic dink with controlled volume
+    const freqs = [1320 + boost, 1980 + boost];
     freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = idx === 0 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f, now + idx * 0.02);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.18, now + 0.16);
-      gain.gain.setValueAtTime(idx === 0 ? 0.26 : 0.18, now + idx * 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, now + idx * 0.018);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.15, now + 0.12);
+      gain.gain.setValueAtTime(idx === 0 ? 0.095 : 0.065, now + idx * 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
       osc.connect(gain);
       gain.connect(this.getOut());
-      osc.start(now + idx * 0.02);
-      osc.stop(now + 0.24);
+      osc.start(now + idx * 0.018);
+      osc.stop(now + 0.17);
     });
   }
 

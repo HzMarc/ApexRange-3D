@@ -1,9 +1,14 @@
 import * as THREE from 'three';
+import { TargetColorId } from '../../types/game';
+import { getTargetColorSpec } from '../sensitivity';
 
 export interface SilhouetteTargetRig {
   group: THREE.Group;
   headMesh: THREE.Mesh;
   bodyMesh: THREE.Mesh;
+  setHealth: (hp: number, maxHp: number) => void;
+  setTargetColor: (colorId: TargetColorId) => void;
+  setBodyFlash: (intensity: number) => void;
   dispose: () => void;
 }
 
@@ -13,8 +18,10 @@ export interface SilhouetteTargetRig {
 export function createSilhouetteTarget(
   headRadius: number,
   isSoftwareGl: boolean,
+  targetColor: TargetColorId = 'orange',
 ): SilhouetteTargetRig {
   const group = new THREE.Group();
+  const colorSpec = getTargetColorSpec(targetColor);
 
   // Rounded-edge cylinder body via LatheGeometry profile
   const bodyRadius = headRadius * 1.18;
@@ -35,6 +42,8 @@ export function createSilhouetteTarget(
   const bodyGeo = new THREE.LatheGeometry(profile, 24);
   const bodyMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
+    emissive: 0xf97316,
+    emissiveIntensity: 0,
     roughness: 0.56,
     metalness: 0.16,
   });
@@ -75,8 +84,8 @@ export function createSilhouetteTarget(
   // Spherical Head hitbox on top
   const headGeo = new THREE.SphereGeometry(headRadius, 24, 24);
   const headMat = new THREE.MeshStandardMaterial({
-    color: 0xff6b00,
-    emissive: 0x9a3412,
+    color: colorSpec.colorNum,
+    emissive: colorSpec.emissiveNum,
     emissiveIntensity: 0.28,
     roughness: 0.3,
     metalness: 0.08,
@@ -88,10 +97,71 @@ export function createSilhouetteTarget(
   headMesh.userData = { hitZone: 'head' };
   group.add(headMesh);
 
+  // Floating Health Bar (visible only after a body hit; ignored by raycaster)
+  const barWidth = Math.max(0.55, headRadius * 3.1);
+  const barHeight = Math.max(0.075, headRadius * 0.38);
+  const barGroup = new THREE.Group();
+  barGroup.position.y = headMesh.position.y + headRadius + barHeight * 2.3;
+  barGroup.visible = false;
+
+  const borderGeo = new THREE.PlaneGeometry(barWidth + 0.04, barHeight + 0.04);
+  const borderMat = new THREE.MeshBasicMaterial({
+    color: 0x0f172a,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+  });
+  const borderMesh = new THREE.Mesh(borderGeo, borderMat);
+  borderMesh.raycast = () => {};
+  barGroup.add(borderMesh);
+
+  const trackGeo = new THREE.PlaneGeometry(barWidth, barHeight);
+  const trackMat = new THREE.MeshBasicMaterial({
+    color: 0x334155,
+    transparent: true,
+    opacity: 0.9,
+    side: THREE.DoubleSide,
+  });
+  const trackMesh = new THREE.Mesh(trackGeo, trackMat);
+  trackMesh.position.z = 0.004;
+  trackMesh.raycast = () => {};
+  barGroup.add(trackMesh);
+
+  const fillGeo = new THREE.PlaneGeometry(barWidth, barHeight);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    side: THREE.DoubleSide,
+  });
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  fillMesh.position.z = 0.008;
+  fillMesh.raycast = () => {};
+  barGroup.add(fillMesh);
+
+  group.add(barGroup);
+
   return {
     group,
     headMesh,
     bodyMesh,
+    setHealth: (hp: number, maxHp: number) => {
+      const ratio = THREE.MathUtils.clamp(hp / Math.max(1, maxHp), 0, 1);
+      if (ratio >= 1 || ratio <= 0) {
+        barGroup.visible = false;
+        return;
+      }
+      barGroup.visible = true;
+      fillMesh.scale.x = ratio;
+      fillMesh.position.x = -(barWidth * (1 - ratio)) * 0.5;
+      fillMat.color.setHex(ratio <= 0.35 ? 0xef4444 : 0xf59e0b);
+    },
+    setTargetColor: (colorId: TargetColorId) => {
+      const next = getTargetColorSpec(colorId);
+      headMat.color.setHex(next.colorNum);
+      headMat.emissive.setHex(next.emissiveNum);
+    },
+    setBodyFlash: (intensity: number) => {
+      bodyMat.emissiveIntensity = Math.max(0, intensity);
+    },
     dispose: () => {
       bodyGeo.dispose();
       bodyMat.dispose();
@@ -100,6 +170,12 @@ export function createSilhouetteTarget(
       accentMat.dispose();
       headGeo.dispose();
       headMat.dispose();
+      borderGeo.dispose();
+      borderMat.dispose();
+      trackGeo.dispose();
+      trackMat.dispose();
+      fillGeo.dispose();
+      fillMat.dispose();
     },
   };
 }
@@ -114,6 +190,7 @@ export interface WalkingPersonRig {
   rightArmPivot: THREE.Group;
   bodyPivot: THREE.Group;
   setHeadHighlight: (active: boolean) => void;
+  setTargetColor: (colorId: TargetColorId) => void;
   animateWalk: (walkPhase: number, walkSpeedBlend: number, dt: number) => void;
   dispose: () => void;
 }
@@ -125,10 +202,12 @@ export interface WalkingPersonRig {
 export function createWalkingPersonTarget(
   headRadiusScale: number,
   isSoftwareGl: boolean,
+  targetColor: TargetColorId = 'orange',
 ): WalkingPersonRig {
   const group = new THREE.Group();
   const bodyPivot = new THREE.Group();
   group.add(bodyPivot);
+  let activeColorSpec = getTargetColorSpec(targetColor);
 
   const scale = THREE.MathUtils.clamp(headRadiusScale / 0.24, 0.72, 1.32);
 
@@ -158,8 +237,8 @@ export function createWalkingPersonTarget(
     metalness: 0.02,
   });
   const headMat = new THREE.MeshStandardMaterial({
-    color: 0xff6b00,
-    emissive: 0x9a3412,
+    color: activeColorSpec.colorNum,
+    emissive: activeColorSpec.emissiveNum,
     emissiveIntensity: 0.28,
     roughness: 0.28,
     metalness: 0.1,
@@ -283,9 +362,18 @@ export function createWalkingPersonTarget(
     rightArmPivot,
     bodyPivot,
     setHeadHighlight: (active: boolean) => {
-      headMat.emissive.setHex(active ? 0xfbbf24 : 0x9a3412);
+      headMat.emissive.setHex(
+        active ? activeColorSpec.activeEmissiveNum : activeColorSpec.emissiveNum,
+      );
       headMat.emissiveIntensity = active ? 0.92 : 0.28;
-      headMat.color.setHex(active ? 0xff8a00 : 0xff6b00);
+      headMat.color.setHex(
+        active ? activeColorSpec.activeHexNum : activeColorSpec.colorNum,
+      );
+    },
+    setTargetColor: (colorId: TargetColorId) => {
+      activeColorSpec = getTargetColorSpec(colorId);
+      headMat.color.setHex(activeColorSpec.colorNum);
+      headMat.emissive.setHex(activeColorSpec.emissiveNum);
     },
     animateWalk: (walkPhase: number, walkSpeedBlend: number, dt: number) => {
       const swing = Math.sin(walkPhase) * 0.56 * walkSpeedBlend;

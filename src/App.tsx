@@ -17,20 +17,38 @@ import { Overlays } from './components/Overlays';
 import { auth, googleProvider } from './firebase';
 import { AimEngine } from './game/AimEngine';
 import { LEVELS } from './game/levels';
+import {
+  DEFAULT_PLAYER_PROGRESSION,
+  evaluateSessionProgression,
+  normalizeProgressionForDate,
+} from './game/progression';
+import {
+  loadLocalPlayerSettings,
+  sanitizePlayerSettings,
+  saveLocalPlayerSettings,
+} from './game/sensitivity';
 import { WEAPONS } from './game/weapons';
 import { downloadCompleteReport } from './services/reportExport';
 import {
   DEFAULT_GLOBAL_STATS,
   loadOrCreateUserProfile,
   saveUserProgress,
+  saveUserSettings,
+  syncLeaderboardProfile,
   updateUserNickname,
 } from './services/userAccountService';
 import {
+  AchievementDef,
+  ActivePlaylistState,
   AimStats,
+  DailyChallengeStatus,
   GlobalPlayerStats,
+  PlayerProgression,
+  PlayerSettings,
   SessionLaunchOptions,
   SessionRecordsMap,
   UserAccountProfile,
+  WarmupPlaylistDef,
   WeaponId,
 } from './types/game';
 
@@ -120,6 +138,16 @@ function AimTrainerContent() {
   const [globalStats, setGlobalStats] = useState<GlobalPlayerStats>({
     ...DEFAULT_GLOBAL_STATS,
   });
+  const [progression, setProgression] = useState<PlayerProgression>(() =>
+    normalizeProgressionForDate(DEFAULT_PLAYER_PROGRESSION),
+  );
+  const [sessionRewards, setSessionRewards] = useState<{
+    xpEarned: number;
+    unlockedAchievements: AchievementDef[];
+    completedDaily: DailyChallengeStatus[];
+  } | null>(null);
+  const [activePlaylist, setActivePlaylist] =
+    useState<ActivePlaylistState | null>(null);
   const [resultRecordStatus, setResultRecordStatus] = useState<{
     isNewRecord: boolean;
     previousBest: number;
@@ -130,12 +158,16 @@ function AimTrainerContent() {
   const isGuestRef = useRef(false);
   const recordsMapRef = useRef<SessionRecordsMap>({});
   const globalStatsRef = useRef<GlobalPlayerStats>({ ...DEFAULT_GLOBAL_STATS });
+  const progressionRef = useRef<PlayerProgression>(progression);
+  const activePlaylistRef = useRef<ActivePlaylistState | null>(null);
 
   firebaseUserRef.current = firebaseUser;
   userProfileRef.current = userProfile;
   isGuestRef.current = isGuest;
   recordsMapRef.current = recordsMap;
   globalStatsRef.current = globalStats;
+  progressionRef.current = progression;
+  activePlaylistRef.current = activePlaylist;
 
   const [stats, setStats] = useState<AimStats>({
     phase: 'title',
@@ -143,6 +175,7 @@ function AimTrainerContent() {
     sessionIndex: 0,
     sessionMode: LEVELS[0].sessions[0].mode,
     sessionName: LEVELS[0].sessions[0].name,
+    isCustomSession: false,
     weaponId: 'pistol',
     ammoInMag: WEAPONS.pistol.magSize,
     magSize: WEAPONS.pistol.magSize,
@@ -162,6 +195,9 @@ function AimTrainerContent() {
     bestStreak: 0,
     accuracy: 0,
     avgReactionMs: 0,
+    minReactionMs: 0,
+    maxReactionMs: 0,
+    hitsPerMinute: 0,
     trackingPercent: 0,
     isTrackingOnTarget: false,
     lastHitZone: null,
@@ -170,43 +206,102 @@ function AimTrainerContent() {
     timeline: [],
   });
 
-  const [sensitivity, setSensitivity] = useState(0.0021);
-  const [crosshairScale, setCrosshairScale] = useState(1.0);
-  const [fov, setFov] = useState(72);
-  const [volume, setVolume] = useState(0.85);
-  const [muted, setMuted] = useState(false);
+  const [playerSettings, setPlayerSettings] = useState<PlayerSettings>(() =>
+    loadLocalPlayerSettings(),
+  );
+  const playerSettingsRef = useRef<PlayerSettings>(playerSettings);
+  playerSettingsRef.current = playerSettings;
+  const settingsSyncTimeoutRef = useRef<number>(0);
 
   const [bloomPx, setBloomPx] = useState(0);
   const [hitActive, setHitActive] = useState(false);
   const [hitZone, setHitZone] = useState<'head' | 'body' | null>(null);
   const [hitToastVisible, setHitToastVisible] = useState(false);
+  const [webglLost, setWebglLost] = useState(false);
   const hitTimeoutRef = useRef<number>(0);
   const toastTimeoutRef = useRef<number>(0);
   const bloomIntervalRef = useRef<number>(0);
   const recordedPhaseEndRef = useRef(false);
 
-  const syncAuthenticatedProfile = useCallback(async (user: User) => {
-    setProfileLoading(true);
-    setAuthSyncError(null);
-    try {
-      const hint = pendingNicknameRef.current || undefined;
-      pendingNicknameRef.current = '';
-      const profile = await loadOrCreateUserProfile(user, hint);
-      setUserProfile(profile);
-      setRecordsMap(profile.recordsMap);
-      setGlobalStats(profile.globalStats);
-      if (profile.globalStats.lastSession) {
-        setSelectedLevel(profile.globalStats.lastSession.level);
-        setSelectedSessionIndex(profile.globalStats.lastSession.sessionIndex);
-      }
-    } catch {
-      setAuthSyncError(
-        'No se pudieron cargar tus récords de la nube. Reintenta o vuelve a iniciar sesión.',
-      );
-    } finally {
-      setProfileLoading(false);
-    }
+  const applySettingsToEngine = useCallback((next: PlayerSettings) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setSensitivity(next.sensitivity);
+    engine.setAdsMultiplier(next.adsMultiplier);
+    engine.setBaseFov(next.fov);
+    engine.setVolume(next.volume);
+    engine.setMuted(next.muted);
+    engine.setMapTheme(next.mapTheme);
+    engine.setTargetColor(next.targetColor);
+    engine.setShowWeapon(next.showWeapon);
   }, []);
+
+  const updatePlayerSettings = useCallback(
+    (patch: Partial<PlayerSettings>) => {
+      setPlayerSettings((prev) => {
+        const next = sanitizePlayerSettings({ ...prev, ...patch });
+        saveLocalPlayerSettings(next);
+        applySettingsToEngine(next);
+
+        const activeUser = firebaseUserRef.current;
+        const activeProfile = userProfileRef.current;
+        if (
+          !isGuestRef.current &&
+          activeUser &&
+          activeUser.emailVerified &&
+          activeProfile
+        ) {
+          window.clearTimeout(settingsSyncTimeoutRef.current);
+          settingsSyncTimeoutRef.current = window.setTimeout(() => {
+            setUserProfile((p) => (p ? { ...p, settings: next } : p));
+            void saveUserSettings(
+              activeUser.uid,
+              next,
+              activeProfile.providers,
+            ).catch((err) => {
+              console.error('Error guardando ajustes en Firestore:', err);
+            });
+          }, 1000);
+        }
+
+        return next;
+      });
+    },
+    [applySettingsToEngine],
+  );
+
+  const syncAuthenticatedProfile = useCallback(
+    async (user: User) => {
+      setProfileLoading(true);
+      setAuthSyncError(null);
+      try {
+        const hint = pendingNicknameRef.current || undefined;
+        pendingNicknameRef.current = '';
+        const profile = await loadOrCreateUserProfile(user, hint);
+        setUserProfile(profile);
+        setRecordsMap(profile.recordsMap);
+        setGlobalStats(profile.globalStats);
+        setProgression(normalizeProgressionForDate(profile.progression));
+        if (profile.settings) {
+          const cloudSettings = sanitizePlayerSettings(profile.settings);
+          setPlayerSettings(cloudSettings);
+          saveLocalPlayerSettings(cloudSettings);
+          applySettingsToEngine(cloudSettings);
+        }
+        if (profile.globalStats.lastSession) {
+          setSelectedLevel(profile.globalStats.lastSession.level);
+          setSelectedSessionIndex(profile.globalStats.lastSession.sessionIndex);
+        }
+      } catch {
+        setAuthSyncError(
+          'No se pudieron cargar tus récords de la nube. Reintenta o vuelve a iniciar sesión.',
+        );
+      } finally {
+        setProfileLoading(false);
+      }
+    },
+    [applySettingsToEngine],
+  );
 
   // Firebase Auth session listener
   useEffect(() => {
@@ -219,6 +314,7 @@ function AimTrainerContent() {
         setUserProfile(null);
         setRecordsMap({});
         setGlobalStats({ ...DEFAULT_GLOBAL_STATS });
+        setProgression(normalizeProgressionForDate(DEFAULT_PLAYER_PROGRESSION));
         setAuthSyncError(null);
       }
       setAuthReady(true);
@@ -240,46 +336,25 @@ function AimTrainerContent() {
         } else if (!recordedPhaseEndRef.current) {
           recordedPhaseEndRef.current = true;
 
-          // Guest mode does not save records or global progress
-          if (isGuestRef.current) {
-            setResultRecordStatus(null);
-            return;
+          const curPlaylist = activePlaylistRef.current;
+          if (curPlaylist) {
+            const isTrack =
+              nextStats.sessionMode === 'tracking' ||
+              nextStats.sessionMode === 'person_tracking';
+            const stepAcc = isTrack
+              ? nextStats.trackingPercent
+              : nextStats.accuracy;
+            const nextCompleted = curPlaylist.stepIndex + 1;
+            setActivePlaylist({
+              ...curPlaylist,
+              accumulatedScore: curPlaylist.accumulatedScore + nextStats.score,
+              accumulatedAccuracySum:
+                curPlaylist.accumulatedAccuracySum + stepAcc,
+              completedSteps: Math.max(curPlaylist.completedSteps, nextCompleted),
+            });
           }
 
-          const activeUser = firebaseUserRef.current;
-          const activeProfile = userProfileRef.current;
-          if (!activeUser || !activeUser.emailVerified || !activeProfile) {
-            setResultRecordStatus(null);
-            return;
-          }
-
-          const key = `${nextStats.level}-${nextStats.sessionIndex}`;
           const prevRecords = recordsMapRef.current;
-          const existing = prevRecords[key];
-          const prevBest = existing?.bestScore ?? 0;
-          setResultRecordStatus({
-            isNewRecord: nextStats.score > 0 && nextStats.score > prevBest,
-            previousBest: prevBest,
-          });
-          const updatedRecords: SessionRecordsMap = {
-            ...prevRecords,
-            [key]: {
-              bestScore: Math.max(existing?.bestScore ?? 0, nextStats.score),
-              previousScore: existing?.lastScore,
-              lastScore: nextStats.score,
-              playsCount: (existing?.playsCount ?? 0) + 1,
-              bestAccuracy: Math.max(
-                existing?.bestAccuracy ?? 0,
-                nextStats.accuracy,
-              ),
-              bestHits: Math.max(existing?.bestHits ?? 0, nextStats.hits),
-              bestTrackingPercent: Math.max(
-                existing?.bestTrackingPercent ?? 0,
-                nextStats.trackingPercent,
-              ),
-            },
-          };
-
           const prevGlobal = globalStatsRef.current;
           const today = getTodayIsoDate();
           const yesterday = getYesterdayIsoDate();
@@ -290,19 +365,88 @@ function AimTrainerContent() {
                 ? prevGlobal.dayStreak + 1
                 : 1;
           }
-          const updatedGlobal: GlobalPlayerStats = {
-            totalScore: prevGlobal.totalScore + nextStats.score,
-            totalShots: prevGlobal.totalShots + nextStats.shots,
-            totalHits: prevGlobal.totalHits + nextStats.hits,
-            totalSessions: prevGlobal.totalSessions + 1,
-            totalHeadshots: prevGlobal.totalHeadshots + nextStats.headshots,
-            dayStreak: nextStreak,
-            lastPlayedDate: today,
-            lastSession: {
-              level: nextStats.level,
-              sessionIndex: nextStats.sessionIndex,
-            },
-          };
+
+          const key = `${nextStats.level}-${nextStats.sessionIndex}`;
+          let updatedRecords = prevRecords;
+          let updatedGlobal: GlobalPlayerStats;
+
+          if (isGuestRef.current || nextStats.isCustomSession) {
+            setResultRecordStatus(null);
+            updatedGlobal = {
+              ...prevGlobal,
+              totalShots: prevGlobal.totalShots + nextStats.shots,
+              totalHits: prevGlobal.totalHits + nextStats.hits,
+              totalSessions: prevGlobal.totalSessions + 1,
+              totalHeadshots: prevGlobal.totalHeadshots + nextStats.headshots,
+              dayStreak: nextStreak,
+              lastPlayedDate: today,
+            };
+          } else {
+            const existing = prevRecords[key];
+            const prevBest = existing?.bestScore ?? 0;
+            setResultRecordStatus({
+              isNewRecord: nextStats.score > 0 && nextStats.score > prevBest,
+              previousBest: prevBest,
+            });
+            updatedRecords = {
+              ...prevRecords,
+              [key]: {
+                bestScore: Math.max(existing?.bestScore ?? 0, nextStats.score),
+                previousScore: existing?.lastScore,
+                lastScore: nextStats.score,
+                playsCount: (existing?.playsCount ?? 0) + 1,
+                bestAccuracy: Math.max(
+                  existing?.bestAccuracy ?? 0,
+                  nextStats.accuracy,
+                ),
+                bestHits: Math.max(existing?.bestHits ?? 0, nextStats.hits),
+                bestTrackingPercent: Math.max(
+                  existing?.bestTrackingPercent ?? 0,
+                  nextStats.trackingPercent,
+                ),
+              },
+            };
+            updatedGlobal = {
+              totalScore: prevGlobal.totalScore + nextStats.score,
+              totalShots: prevGlobal.totalShots + nextStats.shots,
+              totalHits: prevGlobal.totalHits + nextStats.hits,
+              totalSessions: prevGlobal.totalSessions + 1,
+              totalHeadshots: prevGlobal.totalHeadshots + nextStats.headshots,
+              dayStreak: nextStreak,
+              lastPlayedDate: today,
+              lastSession: {
+                level: nextStats.level,
+                sessionIndex: nextStats.sessionIndex,
+              },
+            };
+          }
+
+          const evalResult = evaluateSessionProgression({
+            prevProgression: progressionRef.current,
+            sessionStats: nextStats,
+            updatedRecords,
+            updatedGlobal,
+            dateKey: today,
+          });
+
+          setProgression(evalResult.nextProgression);
+          setSessionRewards({
+            xpEarned: evalResult.xpEarned,
+            unlockedAchievements: evalResult.newlyUnlockedAchievements,
+            completedDaily: evalResult.newlyCompletedDaily,
+          });
+
+          if (isGuestRef.current) {
+            setGlobalStats(updatedGlobal);
+            return;
+          }
+
+          const activeUser = firebaseUserRef.current;
+          const activeProfile = userProfileRef.current;
+          if (!activeUser || !activeUser.emailVerified || !activeProfile) {
+            setResultRecordStatus(null);
+            return;
+          }
 
           setRecordsMap(updatedRecords);
           setGlobalStats(updatedGlobal);
@@ -312,6 +456,7 @@ function AimTrainerContent() {
                   ...prev,
                   recordsMap: updatedRecords,
                   globalStats: updatedGlobal,
+                  progression: evalResult.nextProgression,
                 }
               : prev,
           );
@@ -321,8 +466,19 @@ function AimTrainerContent() {
             updatedRecords,
             updatedGlobal,
             activeProfile.providers,
+            evalResult.nextProgression,
           ).catch((err) => {
             console.error('Error guardando progreso en Firestore:', err);
+          });
+
+          void syncLeaderboardProfile({
+            uid: activeUser.uid,
+            nickname: activeProfile.nickname,
+            recordsMap: updatedRecords,
+            globalStats: updatedGlobal,
+            progression: evalResult.nextProgression,
+          }).catch((err) => {
+            console.error('Error actualizando clasificación:', err);
           });
         }
       },
@@ -341,18 +497,23 @@ function AimTrainerContent() {
       onCrosshairBloom: (amount) => {
         setBloomPx((prev) => Math.min(26, prev + amount));
       },
+      onWebglContextLost: (lost) => {
+        setWebglLost(lost);
+      },
     });
 
     engineRef.current = engine;
+    applySettingsToEngine(playerSettingsRef.current);
 
     return () => {
       window.clearTimeout(hitTimeoutRef.current);
       window.clearTimeout(toastTimeoutRef.current);
+      window.clearTimeout(settingsSyncTimeoutRef.current);
       window.clearInterval(bloomIntervalRef.current);
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [applySettingsToEngine]);
 
   // Decay crosshair recoil bloom smoothly
   useEffect(() => {
@@ -373,19 +534,17 @@ function AimTrainerContent() {
         return;
       }
       if (e.code === 'KeyM') {
-        setMuted((prev) => {
-          const next = !prev;
-          engineRef.current?.setMuted(next);
-          return next;
-        });
+        updatePlayerSettings({ muted: !playerSettingsRef.current.muted });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [updatePlayerSettings]);
 
   const handleEnterSession = useCallback(
     (level: number, sessionIndex: number) => {
+      setActivePlaylist(null);
+      setSessionRewards(null);
       setSelectedLevel(level);
       setSelectedSessionIndex(sessionIndex);
       engineRef.current?.enterSession(level, sessionIndex, launchOptions);
@@ -393,20 +552,82 @@ function AimTrainerContent() {
     [launchOptions],
   );
 
+  const handleStartPlaylist = useCallback(
+    (playlist: WarmupPlaylistDef, level: number) => {
+      const firstStep = playlist.steps[0];
+      if (!firstStep) return;
+      setSessionRewards(null);
+      setActivePlaylist({
+        playlistId: playlist.id,
+        title: playlist.title,
+        level,
+        stepIndex: 0,
+        steps: playlist.steps,
+        accumulatedScore: 0,
+        accumulatedAccuracySum: 0,
+        completedSteps: 0,
+      });
+      setSelectedLevel(level);
+      setSelectedSessionIndex(firstStep.sessionIndex);
+      engineRef.current?.enterSession(level, firstStep.sessionIndex, {
+        durationOverride: firstStep.durationSeconds,
+        speedPreset: 'level',
+        trajectory: 'random',
+        reactionLifetimeOverride: null,
+      });
+    },
+    [],
+  );
+
+  const handleAdvancePlaylist = useCallback(() => {
+    const cur = activePlaylistRef.current;
+    if (!cur) return;
+    const nextIndex = cur.stepIndex + 1;
+    const nextStep = cur.steps[nextIndex];
+    if (!nextStep) return;
+    setSessionRewards(null);
+    setActivePlaylist({
+      ...cur,
+      stepIndex: nextIndex,
+    });
+    setSelectedLevel(cur.level);
+    setSelectedSessionIndex(nextStep.sessionIndex);
+    engineRef.current?.enterSession(cur.level, nextStep.sessionIndex, {
+      durationOverride: nextStep.durationSeconds,
+      speedPreset: 'level',
+      trajectory: 'random',
+      reactionLifetimeOverride: null,
+    });
+  }, []);
+
   const handleBeginSession = useCallback(() => {
+    setSessionRewards(null);
     engineRef.current?.beginSession();
   }, []);
 
   const handleRestartSession = useCallback(
     (level: number, sessionIndex: number) => {
+      setSessionRewards(null);
       setSelectedLevel(level);
       setSelectedSessionIndex(sessionIndex);
-      engineRef.current?.startSession(level, sessionIndex, launchOptions);
+      const curPlaylist = activePlaylistRef.current;
+      const step = curPlaylist?.steps[curPlaylist.stepIndex];
+      const opts: SessionLaunchOptions = step
+        ? {
+            durationOverride: step.durationSeconds,
+            speedPreset: 'level',
+            trajectory: 'random',
+            reactionLifetimeOverride: null,
+          }
+        : launchOptions;
+      engineRef.current?.startSession(level, sessionIndex, opts);
     },
     [launchOptions],
   );
 
   const handleNextSession = useCallback(() => {
+    setActivePlaylist(null);
+    setSessionRewards(null);
     const totalSessions = LEVELS[0].sessions.length;
     let nextLevel = stats.level;
     let nextSessionIndex = stats.sessionIndex + 1;
@@ -424,6 +645,8 @@ function AimTrainerContent() {
   }, [stats.level, stats.sessionIndex, launchOptions]);
 
   const handleReturnToMenu = useCallback(() => {
+    setActivePlaylist(null);
+    setSessionRewards(null);
     setSelectedLevel(stats.level);
     setSelectedSessionIndex(stats.sessionIndex);
     engineRef.current?.returnToMenu();
@@ -437,32 +660,9 @@ function AimTrainerContent() {
     engineRef.current?.selectWeapon(id);
   }, []);
 
-  const handleSensitivityChange = useCallback((val: number) => {
-    setSensitivity(val);
-    engineRef.current?.setSensitivity(val);
-  }, []);
-
-  const handleFovChange = useCallback((val: number) => {
-    setFov(val);
-    engineRef.current?.setBaseFov(val);
-  }, []);
-
-  const handleVolumeChange = useCallback((val: number) => {
-    setVolume(val);
-    engineRef.current?.setVolume(val);
-    if (val > 0) {
-      setMuted(false);
-      engineRef.current?.setMuted(false);
-    }
-  }, []);
-
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      engineRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
+    updatePlayerSettings({ muted: !playerSettingsRef.current.muted });
+  }, [updatePlayerSettings]);
 
   const handleDownloadReport = useCallback(() => {
     downloadCompleteReport(stats, recordsMap);
@@ -471,9 +671,12 @@ function AimTrainerContent() {
   const handleSignOut = useCallback(async () => {
     await signOut(auth);
     setIsGuest(false);
+    setActivePlaylist(null);
+    setSessionRewards(null);
     setUserProfile(null);
     setRecordsMap({});
     setGlobalStats({ ...DEFAULT_GLOBAL_STATS });
+    setProgression(normalizeProgressionForDate(DEFAULT_PLAYER_PROGRESSION));
     setSelectedLevel(1);
     setSelectedSessionIndex(0);
     engineRef.current?.returnToMenu();
@@ -481,16 +684,22 @@ function AimTrainerContent() {
 
   const handleContinueAsGuest = useCallback(() => {
     setIsGuest(true);
+    setActivePlaylist(null);
+    setSessionRewards(null);
     setRecordsMap({});
     setGlobalStats({ ...DEFAULT_GLOBAL_STATS });
+    setProgression(normalizeProgressionForDate(DEFAULT_PLAYER_PROGRESSION));
     setSelectedLevel(1);
     setSelectedSessionIndex(0);
   }, []);
 
   const handleExitGuest = useCallback(() => {
     setIsGuest(false);
+    setActivePlaylist(null);
+    setSessionRewards(null);
     setRecordsMap({});
     setGlobalStats({ ...DEFAULT_GLOBAL_STATS });
+    setProgression(normalizeProgressionForDate(DEFAULT_PLAYER_PROGRESSION));
     engineRef.current?.returnToMenu();
   }, []);
 
@@ -506,6 +715,13 @@ function AimTrainerContent() {
     );
     await updateProfile(currentUser, { displayName: saved });
     setUserProfile((prev) => (prev ? { ...prev, nickname: saved } : prev));
+    void syncLeaderboardProfile({
+      uid: currentUser.uid,
+      nickname: saved,
+      recordsMap: recordsMapRef.current,
+      globalStats: globalStatsRef.current,
+      progression: progressionRef.current,
+    }).catch(() => {});
   }, []);
 
   const handleLinkGoogle = useCallback(async () => {
@@ -593,7 +809,26 @@ function AimTrainerContent() {
         />
       ) : (
         <>
-          {/* Centered Red FPS Crosshair + Tracking Ring + Reload Bar */}
+          {/* WebGL context loss fallback notice */}
+          {webglLost && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-4 text-center text-white">
+              <div className="max-w-sm rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+                <h2 className="text-base font-extrabold">Contexto 3D suspendido</h2>
+                <p className="mt-2 text-xs text-slate-300">
+                  El navegador liberó temporalmente la GPU. Recarga la vista si no se restaura automáticamente.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="mt-4 cursor-pointer rounded-md bg-orange-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-orange-500"
+                >
+                  Recargar escena
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Centered Custom FPS Crosshair + Tracking Ring + Reload Bar */}
           <Crosshair
             visible={showCrosshair}
             bloomPx={bloomPx}
@@ -601,7 +836,15 @@ function AimTrainerContent() {
             hitZone={hitZone}
             isTrackingMode={isTrackingMode}
             isTrackingOnTarget={stats.isTrackingOnTarget}
-            sizeScale={crosshairScale}
+            sizeScale={playerSettings.crosshairScale}
+            style={playerSettings.crosshairStyle}
+            color={playerSettings.crosshairColor}
+            thickness={playerSettings.crosshairThickness}
+            length={playerSettings.crosshairLength}
+            gap={playerSettings.crosshairGap}
+            centerDot={playerSettings.crosshairCenterDot}
+            outline={playerSettings.crosshairOutline}
+            dynamicBloom={playerSettings.crosshairDynamic}
             isReloading={stats.isReloading}
             reloadProgress={stats.reloadProgress}
           />
@@ -609,8 +852,9 @@ function AimTrainerContent() {
           {/* Clean Minimal HUD */}
           <GameHUD
             stats={stats}
-            muted={muted}
+            muted={playerSettings.muted}
             hitToastVisible={hitToastVisible}
+            activePlaylist={activePlaylist}
             onToggleMute={handleToggleMute}
             onSelectWeapon={handleSelectWeapon}
           />
@@ -623,29 +867,27 @@ function AimTrainerContent() {
             launchOptions={launchOptions}
             recordsMap={recordsMap}
             globalStats={globalStats}
+            progression={progression}
+            sessionRewards={sessionRewards}
+            activePlaylist={activePlaylist}
             resultRecordStatus={resultRecordStatus}
             userProfile={userProfile}
             isGuest={isGuest}
-            sensitivity={sensitivity}
-            crosshairScale={crosshairScale}
-            fov={fov}
-            volume={volume}
-            muted={muted}
+            playerSettings={playerSettings}
+            onUpdatePlayerSettings={updatePlayerSettings}
             onSelectLevel={setSelectedLevel}
             onSelectSessionIndex={setSelectedSessionIndex}
             onLaunchOptionsChange={setLaunchOptions}
             onStartSession={
               stats.phase === 'title' ? handleEnterSession : handleRestartSession
             }
+            onStartPlaylist={handleStartPlaylist}
+            onAdvancePlaylist={handleAdvancePlaylist}
             onBeginSession={handleBeginSession}
             onNextSession={handleNextSession}
             onReturnToMenu={handleReturnToMenu}
             onResume={handleResume}
             onSelectWeapon={handleSelectWeapon}
-            onSensitivityChange={handleSensitivityChange}
-            onCrosshairScaleChange={setCrosshairScale}
-            onFovChange={handleFovChange}
-            onVolumeChange={handleVolumeChange}
             onToggleMute={handleToggleMute}
             onDownloadReport={handleDownloadReport}
             onSignOut={handleSignOut}

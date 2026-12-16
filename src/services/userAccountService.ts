@@ -1,14 +1,32 @@
 import { User } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  buildCompactSessionScores,
+  computeSkillRatings,
+  DEFAULT_PLAYER_PROGRESSION,
+  getMasteryLevelInfo,
+  normalizeProgressionForDate,
+} from '../game/progression';
+import { sanitizePlayerSettings } from '../game/sensitivity';
+import {
   GlobalPlayerStats,
+  LeaderboardProfileEntry,
+  PlayerProgression,
+  PlayerSettings,
+  RankTierId,
   SavedBestRecord,
   SessionRecordsMap,
   UserAccountProfile,
@@ -116,6 +134,9 @@ export async function loadOrCreateUserProfile(
       preferredNickname || user.displayName,
       email,
     );
+    const initialProgression = normalizeProgressionForDate(
+      DEFAULT_PLAYER_PROGRESSION,
+    );
     const initialProfile: UserAccountProfile = {
       uid: user.uid,
       nickname,
@@ -124,6 +145,7 @@ export async function loadOrCreateUserProfile(
       providers,
       recordsMap: {},
       globalStats: { ...DEFAULT_GLOBAL_STATS },
+      progression: initialProgression,
     };
 
     try {
@@ -160,6 +182,10 @@ export async function loadOrCreateUserProfile(
       (data.globalStats as GlobalPlayerStats | undefined) ??
         DEFAULT_GLOBAL_STATS,
     ),
+    settings: data.settings
+      ? sanitizePlayerSettings(data.settings as Partial<PlayerSettings>)
+      : undefined,
+    progression: normalizeProgressionForDate(data.progression),
   };
 
   // Sync newly linked Google provider or avatar if changed
@@ -188,17 +214,24 @@ export async function saveUserProgress(
   recordsMap: SessionRecordsMap,
   globalStats: GlobalPlayerStats,
   providers: string[],
+  progression?: PlayerProgression,
 ): Promise<void> {
   const path = `users/${uid}`;
   const docRef = doc(db, 'users', uid);
 
+  const payload: Record<string, unknown> = {
+    recordsMap: sanitizeRecordsMap(recordsMap),
+    globalStats: sanitizeGlobalStats(globalStats),
+    providers: providers.slice(0, 4),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (progression) {
+    payload.progression = normalizeProgressionForDate(progression);
+  }
+
   try {
-    await updateDoc(docRef, {
-      recordsMap: sanitizeRecordsMap(recordsMap),
-      globalStats: sanitizeGlobalStats(globalStats),
-      providers: providers.slice(0, 4),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(docRef, payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -227,5 +260,98 @@ export async function updateUserNickname(
     return trimmed;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveUserSettings(
+  uid: string,
+  settings: PlayerSettings,
+  providers: string[],
+): Promise<void> {
+  const path = `users/${uid}`;
+  const docRef = doc(db, 'users', uid);
+
+  try {
+    await updateDoc(docRef, {
+      settings: sanitizePlayerSettings(settings),
+      providers: providers.slice(0, 4),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function syncLeaderboardProfile(params: {
+  uid: string;
+  nickname: string;
+  recordsMap: SessionRecordsMap;
+  globalStats: GlobalPlayerStats;
+  progression: PlayerProgression;
+}): Promise<void> {
+  const path = `leaderboardProfiles/${params.uid}`;
+  const docRef = doc(db, 'leaderboardProfiles', params.uid);
+  const ratings = computeSkillRatings(params.recordsMap);
+  const mastery = getMasteryLevelInfo(params.progression.xp);
+  const avgAcc =
+    params.globalStats.totalShots > 0
+      ? Math.round(
+          (params.globalStats.totalHits / params.globalStats.totalShots) * 100,
+        )
+      : 0;
+
+  const entry: LeaderboardProfileEntry = {
+    uid: params.uid,
+    nickname: params.nickname.trim().slice(0, 32) || 'Jugador',
+    rankId: ratings.tierId,
+    rankScore: Math.max(0, Math.min(1000, Math.round(ratings.overall))),
+    totalScore: Math.max(0, Math.round(params.globalStats.totalScore)),
+    totalSessions: Math.max(0, Math.round(params.globalStats.totalSessions)),
+    bestAccuracy: Math.max(0, Math.min(100, avgAcc)),
+    playerLevel: Math.max(1, Math.min(999, mastery.level)),
+    sessionScores: buildCompactSessionScores(params.recordsMap),
+    isPublic: true,
+  };
+
+  try {
+    await setDoc(docRef, {
+      ...entry,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchTopLeaderboardProfiles(
+  maxEntries = 30,
+): Promise<LeaderboardProfileEntry[]> {
+  const path = 'leaderboardProfiles';
+  const q = query(
+    collection(db, 'leaderboardProfiles'),
+    where('rankScore', '>=', 0),
+    orderBy('rankScore', 'desc'),
+    limit(Math.min(50, Math.max(5, maxEntries))),
+  );
+
+  try {
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Partial<LeaderboardProfileEntry>;
+      return {
+        uid: data.uid ?? d.id,
+        nickname: String(data.nickname ?? 'Jugador').slice(0, 32),
+        rankId: (data.rankId ?? 'hierro') as RankTierId,
+        rankScore: Math.max(0, Math.min(1000, Math.round(data.rankScore ?? 0))),
+        totalScore: Math.max(0, Math.round(data.totalScore ?? 0)),
+        totalSessions: Math.max(0, Math.round(data.totalSessions ?? 0)),
+        bestAccuracy: Math.max(0, Math.min(100, Math.round(data.bestAccuracy ?? 0))),
+        playerLevel: Math.max(1, Math.round(data.playerLevel ?? 1)),
+        sessionScores: data.sessionScores ?? {},
+        isPublic: true,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }

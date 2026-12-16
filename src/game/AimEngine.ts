@@ -3,11 +3,13 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AimStats,
   GamePhase,
+  MapThemeId,
   MovementTrajectory,
   SessionLaunchOptions,
   SessionMode,
   SessionTimelinePoint,
   SpeedPreset,
+  TargetColorId,
   WeaponId,
 } from '../types/game';
 import { SoundEngine } from './audio';
@@ -20,6 +22,7 @@ import {
   WalkingPersonRig,
 } from './models/targets';
 import { buildWeaponRig } from './models/weaponRig';
+import { getTargetColorSpec, isCustomPracticeSession } from './sensitivity';
 import { WEAPONS } from './weapons';
 
 // Module-scoped scratch math objects (zero GC in render loop)
@@ -37,6 +40,8 @@ const SPEED_PRESET_MULTIPLIER: Record<SpeedPreset, number> = {
   medium: 1.0,
   fast: 1.45,
 };
+
+const STATIONARY_SPAWN = new THREE.Vector3(0, 1.65, -2.6);
 
 interface SphereTarget {
   mesh: THREE.Mesh;
@@ -60,6 +65,10 @@ interface SphereTarget {
 interface SilhouetteTargetEntry {
   rig: SilhouetteTargetRig;
   spawnedAt: number;
+  hp: number;
+  maxHp: number;
+  firstHitRecorded: boolean;
+  bodyFlashTimer: number;
 }
 
 interface WalkingPersonEntry {
@@ -84,6 +93,7 @@ export interface AimEngineCallbacks {
   onStatsChange: (stats: AimStats) => void;
   onHitConfirm: (streak: number, zone?: 'head' | 'body') => void;
   onCrosshairBloom: (amount: number) => void;
+  onWebglContextLost?: (lost: boolean) => void;
 }
 
 export class AimEngine {
@@ -96,8 +106,15 @@ export class AimEngine {
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
 
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
   private roomBuild: ReturnType<typeof buildShootingRoom>;
   private weaponRig: ReturnType<typeof buildWeaponRig>;
+
+  private mapTheme: MapThemeId = 'studio';
+  private targetColor: TargetColorId = 'orange';
+  private showWeapon = true;
 
   // Targets & Particles
   private targetGroup = new THREE.Group();
@@ -133,6 +150,7 @@ export class AimEngine {
   private activeReactionLifetime = LEVELS[0].reactionLifetimeSeconds;
   private activeReactionCount = LEVELS[0].reactionConcurrent;
   private activeTrajectory: MovementTrajectory = 'random';
+  private isCustomSession = false;
   private spiderNextCenter = true;
 
   // Weapon & Ammo state
@@ -180,7 +198,7 @@ export class AimEngine {
   private secTrackingElapsed = 0;
 
   // Player / Camera kinematics
-  private playerPos = new THREE.Vector3(0, 1.65, 2.8);
+  private playerPos = STATIONARY_SPAWN.clone();
   private playerVel = new THREE.Vector3();
   private yaw = 0;
   private pitch = -0.02;
@@ -189,6 +207,7 @@ export class AimEngine {
   private baseFov = 72;
   private currentFov = 72;
   private sensitivity = 0.0021;
+  private adsMultiplier = 1.0;
   private lookDeltaX = 0;
   private lookDeltaY = 0;
 
@@ -254,6 +273,7 @@ export class AimEngine {
     const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x94a3b8, 0.9);
     hemiLight.position.set(0, 5.2, -5);
     this.scene.add(hemiLight);
+    this.hemiLight = hemiLight;
 
     const keyLight = new THREE.DirectionalLight(0xfff7ed, 1.35);
     keyLight.position.set(4.5, 5.0, 2.5);
@@ -270,13 +290,15 @@ export class AimEngine {
     keyLight.shadow.normalBias = 0.02;
     this.scene.add(keyLight);
     this.scene.add(keyLight.target);
+    this.keyLight = keyLight;
 
     const rimLight = new THREE.DirectionalLight(0xe0f2fe, 0.55);
     rimLight.position.set(-5, 4.2, -12);
     this.scene.add(rimLight);
+    this.rimLight = rimLight;
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.roomBuild = buildShootingRoom(maxAniso);
+    this.roomBuild = buildShootingRoom(maxAniso, this.mapTheme);
     this.scene.add(this.roomBuild.group);
 
     this.weaponRig = buildWeaponRig();
@@ -372,11 +394,12 @@ export class AimEngine {
       options?.reactionLifetimeOverride ?? levelCfg.reactionLifetimeSeconds;
     this.activeReactionCount = levelCfg.reactionConcurrent;
     this.activeTrajectory = options?.trajectory ?? 'random';
+    this.isCustomSession = isCustomPracticeSession(sessionCfg.mode, options);
 
     this.phase = 'ready';
     this.resetMetricsForSession();
 
-    this.playerPos.set(0, 1.65, 2.6);
+    this.playerPos.copy(STATIONARY_SPAWN);
     this.playerVel.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = 0.04;
@@ -385,7 +408,7 @@ export class AimEngine {
     this.heldKeys.clear();
     this.leftMouseHeld = false;
     this.rightMouseHeld = false;
-    this.weaponRig.root.visible = true;
+    this.weaponRig.root.visible = this.showWeapon;
 
     this.clearTargets();
     this.spiderNextCenter = true;
@@ -400,11 +423,11 @@ export class AimEngine {
     this.phase = 'playing';
     this.resetMetricsForSession();
 
-    this.playerPos.set(0, 1.65, 2.6);
+    this.playerPos.copy(STATIONARY_SPAWN);
     this.playerVel.set(0, 0, 0);
     this.yaw = 0;
     this.pitch = 0.04;
-    this.weaponRig.root.visible = true;
+    this.weaponRig.root.visible = this.showWeapon;
 
     this.clearTargets();
     this.spiderNextCenter = true;
@@ -460,7 +483,9 @@ export class AimEngine {
       revolver: WEAPONS.revolver.magSize,
       smg: WEAPONS.smg.magSize,
     };
-    this.sphereMat.emissive.setHex(0x9a3412);
+    const colorSpec = getTargetColorSpec(this.targetColor);
+    this.sphereMat.color.setHex(colorSpec.colorNum);
+    this.sphereMat.emissive.setHex(colorSpec.emissiveNum);
     this.sphereMat.emissiveIntensity = 0.25;
   }
 
@@ -527,8 +552,12 @@ export class AimEngine {
     this.sensitivity = sens;
   }
 
+  public setAdsMultiplier(mult: number): void {
+    this.adsMultiplier = THREE.MathUtils.clamp(mult, 0.2, 2.5);
+  }
+
   public setBaseFov(fov: number): void {
-    this.baseFov = THREE.MathUtils.clamp(fov, 60, 100);
+    this.baseFov = THREE.MathUtils.clamp(fov, 55, 110);
     if (!this.rightMouseHeld) {
       this.currentFov = this.baseFov;
       this.camera.fov = this.baseFov;
@@ -544,20 +573,72 @@ export class AimEngine {
     this.sound.setMuted(muted);
   }
 
+  public setMapTheme(theme: MapThemeId): void {
+    if (this.mapTheme === theme) return;
+    this.mapTheme = theme;
+    const atmo = this.roomBuild.applyTheme(theme);
+    this.scene.background = new THREE.Color(atmo.bgHex);
+    this.scene.fog = new THREE.Fog(atmo.bgHex, 14, 34);
+    this.hemiLight.color.setHex(atmo.hemiSky);
+    this.hemiLight.groundColor.setHex(atmo.hemiGround);
+    this.hemiLight.intensity = atmo.hemiIntensity;
+    this.keyLight.intensity = atmo.keyIntensity;
+    this.rimLight.intensity = atmo.rimIntensity;
+  }
+
+  public setTargetColor(colorId: TargetColorId): void {
+    if (this.targetColor === colorId) return;
+    this.targetColor = colorId;
+    const spec = getTargetColorSpec(colorId);
+    this.sphereMat.color.setHex(spec.colorNum);
+    this.sphereMat.emissive.setHex(spec.emissiveNum);
+    this.silhouetteTargets.forEach((s) => s.rig.setTargetColor(colorId));
+    this.walkingPerson?.rig.setTargetColor(colorId);
+  }
+
+  public setShowWeapon(show: boolean): void {
+    this.showWeapon = show;
+    if (this.phase === 'ready' || this.phase === 'playing') {
+      this.weaponRig.root.visible = show;
+    }
+  }
+
   public requestPointerLockSafe(): void {
     try {
       const el = this.renderer.domElement;
       if (document.pointerLockElement !== el && el.requestPointerLock) {
-        const res = el.requestPointerLock() as unknown as Promise<void> | undefined;
+        let res: Promise<void> | undefined;
+        try {
+          res = el.requestPointerLock({
+            unadjustedMovement: true,
+          }) as unknown as Promise<void> | undefined;
+        } catch {
+          res = el.requestPointerLock() as unknown as Promise<void> | undefined;
+        }
         if (res && typeof res.catch === 'function') {
           res.catch(() => {
-            this.pointerLockBlocked = true;
+            try {
+              const fallback =
+                el.requestPointerLock() as unknown as Promise<void> | undefined;
+              if (fallback && typeof fallback.catch === 'function') {
+                fallback.catch(() => {
+                  this.pointerLockBlocked = true;
+                });
+              }
+            } catch {
+              this.pointerLockBlocked = true;
+            }
           });
         }
       }
     } catch {
       this.pointerLockBlocked = true;
     }
+  }
+
+  private isPlayerMovementAllowed(): boolean {
+    // All current range drills evaluate aim from a calibrated firing line.
+    return false;
   }
 
   private isTrackingMode(): boolean {
@@ -604,9 +685,16 @@ export class AimEngine {
     if (this.isPointerLocked || (e.buttons & 2) === 2) {
       const dx = e.movementX || 0;
       const dy = e.movementY || 0;
-      this.yaw -= dx * this.sensitivity;
+      let effSens = this.sensitivity;
+      if (this.rightMouseHeld && !this.isReloading) {
+        const fovRatio =
+          Math.tan(THREE.MathUtils.degToRad(this.currentFov * 0.5)) /
+          Math.tan(THREE.MathUtils.degToRad(this.baseFov * 0.5));
+        effSens *= this.adsMultiplier * fovRatio;
+      }
+      this.yaw -= dx * effSens;
       this.pitch = THREE.MathUtils.clamp(
-        this.pitch - dy * this.sensitivity,
+        this.pitch - dy * effSens,
         -1.35,
         1.35,
       );
@@ -667,6 +755,18 @@ export class AimEngine {
     this.pointerLockBlocked = true;
   };
 
+  private onWebglContextLost = (e: Event): void => {
+    e.preventDefault();
+    if (this.phase === 'playing') {
+      this.pauseGame();
+    }
+    this.callbacks.onWebglContextLost?.(true);
+  };
+
+  private onWebglContextRestored = (): void => {
+    this.callbacks.onWebglContextLost?.(false);
+  };
+
   private bindEvents(): void {
     const canvas = this.renderer.domElement;
     window.addEventListener('resize', this.onResize);
@@ -680,6 +780,8 @@ export class AimEngine {
     window.addEventListener('mouseup', this.onMouseUp);
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('wheel', this.onWheel, { passive: true });
+    canvas.addEventListener('webglcontextlost', this.onWebglContextLost);
+    canvas.addEventListener('webglcontextrestored', this.onWebglContextRestored);
   }
 
   private unbindEvents(): void {
@@ -695,6 +797,8 @@ export class AimEngine {
     window.removeEventListener('mouseup', this.onMouseUp);
     canvas.removeEventListener('contextmenu', this.onContextMenu);
     canvas.removeEventListener('wheel', this.onWheel);
+    canvas.removeEventListener('webglcontextlost', this.onWebglContextLost);
+    canvas.removeEventListener('webglcontextrestored', this.onWebglContextRestored);
   }
 
   // =========================================================================
@@ -859,7 +963,11 @@ export class AimEngine {
 
   private spawnSilhouetteTarget(): void {
     const headRadius = THREE.MathUtils.clamp(this.activeRadius * 0.78, 0.14, 0.28);
-    const rig = createSilhouetteTarget(headRadius, this.isSoftwareGl);
+    const rig = createSilhouetteTarget(
+      headRadius,
+      this.isSoftwareGl,
+      this.targetColor,
+    );
 
     let x = 0;
     let y = 0.35;
@@ -881,11 +989,19 @@ export class AimEngine {
     this.silhouetteTargets.push({
       rig,
       spawnedAt: performance.now(),
+      hp: 3,
+      maxHp: 3,
+      firstHitRecorded: false,
+      bodyFlashTimer: 0,
     });
   }
 
   private spawnWalkingPerson(): void {
-    const rig = createWalkingPersonTarget(this.activeRadius, this.isSoftwareGl);
+    const rig = createWalkingPersonTarget(
+      this.activeRadius,
+      this.isSoftwareGl,
+      this.targetColor,
+    );
     rig.group.position.set(0, 0, -8.5);
     this.targetGroup.add(rig.group);
 
@@ -1005,16 +1121,22 @@ export class AimEngine {
 
         if (idx !== -1) {
           const entry = this.silhouetteTargets[idx];
-          const reactMs = Math.round(performance.now() - entry.spawnedAt);
-          this.reactionTimesMs.push(reactMs);
-          this.secReactionTimesMs.push(reactMs);
+          if (!entry.firstHitRecorded) {
+            entry.firstHitRecorded = true;
+            const reactMs = Math.round(performance.now() - entry.spawnedAt);
+            this.reactionTimesMs.push(reactMs);
+            this.secReactionTimesMs.push(reactMs);
+          }
 
           this.hits++;
           this.secHits++;
           this.streak++;
           if (this.streak > this.bestStreak) this.bestStreak = this.streak;
 
+          let eliminated = false;
+          const burstColor = getTargetColorSpec(this.targetColor).colorNum;
           if (hitZone === 'head') {
+            eliminated = true;
             this.headshots++;
             this.score += 300 + Math.min(this.streak - 1, 10) * 30;
             this.lastHitZone = 'head';
@@ -1023,19 +1145,30 @@ export class AimEngine {
             this.sound.playHeadshotHit(this.streak);
             this.callbacks.onHitConfirm(this.streak, 'head');
           } else {
+            entry.hp = Math.max(0, entry.hp - 1);
+            eliminated = entry.hp <= 0;
             this.bodyHits++;
-            this.score += 100 + Math.min(this.streak - 1, 10) * 15;
+            this.score += eliminated
+              ? 100 + Math.min(this.streak - 1, 10) * 15
+              : 40 + Math.min(this.streak - 1, 10) * 5;
             this.lastHitZone = 'body';
             this.lastHitTick++;
-            this.spawnBurst(hit.point, 0xff7a1a);
+            this.spawnBurst(hit.point, burstColor);
             this.sound.playBodyHit(this.streak);
             this.callbacks.onHitConfirm(this.streak, 'body');
+            if (!eliminated) {
+              entry.rig.setHealth(entry.hp, entry.maxHp);
+              entry.bodyFlashTimer = 0.14;
+              entry.rig.setBodyFlash(0.75);
+            }
           }
 
-          this.targetGroup.remove(entry.rig.group);
-          entry.rig.dispose();
-          this.silhouetteTargets.splice(idx, 1);
-          this.spawnSilhouetteTarget();
+          if (eliminated) {
+            this.targetGroup.remove(entry.rig.group);
+            entry.rig.dispose();
+            this.silhouetteTargets.splice(idx, 1);
+            this.spawnSilhouetteTarget();
+          }
           this.syncHud(true);
 
           if (this.ammoByWeapon[this.weaponId] === 0) {
@@ -1064,7 +1197,10 @@ export class AimEngine {
           if (this.streak > this.bestStreak) this.bestStreak = this.streak;
           this.score += 100 + Math.min(this.streak - 1, 10) * 15;
 
-          this.spawnBurst(hitMesh.position);
+          this.spawnBurst(
+            hitMesh.position,
+            getTargetColorSpec(this.targetColor).colorNum,
+          );
           this.sound.playTargetHit(this.streak);
           this.callbacks.onHitConfirm(this.streak);
 
@@ -1221,6 +1357,22 @@ export class AimEngine {
     return Math.round(sum / this.reactionTimesMs.length);
   }
 
+  private getMinReactionMs(): number {
+    if (this.reactionTimesMs.length === 0) return 0;
+    return Math.min(...this.reactionTimesMs);
+  }
+
+  private getMaxReactionMs(): number {
+    if (this.reactionTimesMs.length === 0) return 0;
+    return Math.max(...this.reactionTimesMs);
+  }
+
+  private getHitsPerMinute(): number {
+    const elapsed = Math.max(0.5, this.activeDuration - this.timeRemaining);
+    if (this.hits === 0) return 0;
+    return Math.round((this.hits / elapsed) * 60);
+  }
+
   private getTrackingPercent(): number {
     if (this.trackingElapsed <= 0.05) return 0;
     return Math.min(100, (this.trackingOnTime / this.trackingElapsed) * 100);
@@ -1242,6 +1394,7 @@ export class AimEngine {
       sessionIndex: this.activeSessionIndex,
       sessionMode: this.activeMode,
       sessionName: this.activeSessionName,
+      isCustomSession: this.isCustomSession,
       weaponId: this.weaponId,
       ammoInMag: this.ammoByWeapon[this.weaponId],
       magSize: spec.magSize,
@@ -1261,6 +1414,9 @@ export class AimEngine {
       bestStreak: this.bestStreak,
       accuracy: this.getAccuracy(),
       avgReactionMs: this.getAvgReactionMs(),
+      minReactionMs: this.getMinReactionMs(),
+      maxReactionMs: this.getMaxReactionMs(),
+      hitsPerMinute: this.getHitsPerMinute(),
       trackingPercent: this.getTrackingPercent(),
       isTrackingOnTarget: this.isTrackingOnTarget,
       lastHitZone: this.lastHitZone,
@@ -1341,32 +1497,37 @@ export class AimEngine {
       return;
     }
 
-    // 1. Movement
-    _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
-    _right.crossVectors(_forward, _up).normalize();
-    _moveDir.set(0, 0, 0);
+    // 1. Movement (locked on stationary range drills to preserve calibrated FOV/size)
+    if (this.isPlayerMovementAllowed()) {
+      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
+      _right.crossVectors(_forward, _up).normalize();
+      _moveDir.set(0, 0, 0);
 
-    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) _moveDir.add(_forward);
-    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) _moveDir.sub(_forward);
-    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) _moveDir.add(_right);
-    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) _moveDir.sub(_right);
+      if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) _moveDir.add(_forward);
+      if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) _moveDir.sub(_forward);
+      if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) _moveDir.add(_right);
+      if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) _moveDir.sub(_right);
 
-    if (_moveDir.lengthSq() > 0) _moveDir.normalize();
+      if (_moveDir.lengthSq() > 0) _moveDir.normalize();
 
-    const maxSpeed = this.rightMouseHeld ? 3.1 : 4.6;
-    this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _moveDir.x * maxSpeed, 14, dt);
-    this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _moveDir.z * maxSpeed, 14, dt);
+      const maxSpeed = this.rightMouseHeld ? 3.1 : 4.6;
+      this.playerVel.x = THREE.MathUtils.damp(this.playerVel.x, _moveDir.x * maxSpeed, 14, dt);
+      this.playerVel.z = THREE.MathUtils.damp(this.playerVel.z, _moveDir.z * maxSpeed, 14, dt);
 
-    this.playerPos.x = THREE.MathUtils.clamp(
-      this.playerPos.x + this.playerVel.x * dt,
-      ROOM_BOUNDS.minX,
-      ROOM_BOUNDS.maxX,
-    );
-    this.playerPos.z = THREE.MathUtils.clamp(
-      this.playerPos.z + this.playerVel.z * dt,
-      ROOM_BOUNDS.minZ,
-      ROOM_BOUNDS.maxZ,
-    );
+      this.playerPos.x = THREE.MathUtils.clamp(
+        this.playerPos.x + this.playerVel.x * dt,
+        ROOM_BOUNDS.minX,
+        ROOM_BOUNDS.maxX,
+      );
+      this.playerPos.z = THREE.MathUtils.clamp(
+        this.playerPos.z + this.playerVel.z * dt,
+        ROOM_BOUNDS.minZ,
+        ROOM_BOUNDS.maxZ,
+      );
+    } else {
+      this.playerVel.set(0, 0, 0);
+      this.playerPos.copy(STATIONARY_SPAWN);
+    }
 
     // 2. Reload Timer
     const weaponSpec = WEAPONS[this.weaponId];
@@ -1454,6 +1615,7 @@ export class AimEngine {
     const nowMs = performance.now();
 
     this.updateSphereTargets(dt, elapsed, nowMs);
+    this.updateSilhouetteFlash(dt);
     this.updateWalkingPerson(dt);
     this.updateTrackingEvaluation(dt);
 
@@ -1465,6 +1627,15 @@ export class AimEngine {
     }
 
     this.updateParticles(dt);
+  }
+
+  private updateSilhouetteFlash(dt: number): void {
+    for (const s of this.silhouetteTargets) {
+      if (s.bodyFlashTimer > 0) {
+        s.bodyFlashTimer = Math.max(0, s.bodyFlashTimer - dt);
+        s.rig.setBodyFlash((s.bodyFlashTimer / 0.14) * 0.75);
+      }
+    }
   }
 
   private updateSphereTargets(dt: number, elapsed: number, nowMs: number): void {
@@ -1650,11 +1821,17 @@ export class AimEngine {
     this.raycaster.setFromCamera(_centerNdc, this.camera);
 
     let onTarget = false;
+    const colorSpec = getTargetColorSpec(this.targetColor);
     if (this.activeMode === 'tracking') {
       const meshes = this.sphereTargets.map((t) => t.mesh);
       const hits = this.raycaster.intersectObjects(meshes, false);
       onTarget = hits.length > 0;
-      this.sphereMat.emissive.setHex(onTarget ? 0xfbbf24 : 0x9a3412);
+      this.sphereMat.color.setHex(
+        onTarget ? colorSpec.activeHexNum : colorSpec.colorNum,
+      );
+      this.sphereMat.emissive.setHex(
+        onTarget ? colorSpec.activeEmissiveNum : colorSpec.emissiveNum,
+      );
       this.sphereMat.emissiveIntensity = onTarget ? 0.88 : 0.25;
     } else if (this.activeMode === 'person_tracking' && this.walkingPerson) {
       const hits = this.raycaster.intersectObject(

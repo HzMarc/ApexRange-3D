@@ -1,12 +1,13 @@
 import React from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
-import { AimStats, WeaponId } from '../types/game';
+import { ActivePlaylistState, AimStats, WeaponId } from '../types/game';
 import { WEAPON_LIST, WEAPONS } from '../game/weapons';
 
 interface GameHUDProps {
   stats: AimStats;
   muted: boolean;
   hitToastVisible: boolean;
+  activePlaylist?: ActivePlaylistState | null;
   onToggleMute: () => void;
   onSelectWeapon: (id: WeaponId) => void;
 }
@@ -15,6 +16,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   stats,
   muted,
   hitToastVisible,
+  activePlaylist,
   onToggleMute,
   onSelectWeapon,
 }) => {
@@ -41,8 +43,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
           >
             <div className="hidden text-left sm:block">
-              <div className="text-[10px] font-bold tracking-wider text-orange-400 uppercase">
-                Nivel {stats.level} · S{stats.sessionIndex + 1}
+              <div className="text-[10px] font-bold tracking-wider text-orange-400 uppercase tabular-nums">
+                {activePlaylist
+                  ? `Rutina · Paso ${activePlaylist.stepIndex + 1}/${activePlaylist.steps.length}`
+                  : `Nivel ${stats.level} · S${stats.sessionIndex + 1}`}
               </div>
               <div className="text-xs font-semibold text-slate-200">
                 {stats.sessionName}

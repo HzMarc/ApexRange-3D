@@ -1,47 +1,117 @@
 import * as THREE from 'three';
+import { MapThemeId } from '../types/game';
 
-export function createFloorTileTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createFloorTileTexture(
+  maxAnisotropy: number,
+  theme: MapThemeId = 'studio',
+): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#d4d8df';
-  ctx.fillRect(0, 0, size, size);
+  if (theme === 'tactical_dark') {
+    ctx.fillStyle = '#151d2b';
+    ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 2400; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(70,80,95,0.045)';
-    ctx.fillStyle = shade;
-    ctx.fillRect(x, y, 3, 3);
-  }
+    for (let i = 0; i < 1800; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      ctx.fillStyle =
+        Math.random() > 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.12)';
+      ctx.fillRect(x, y, 3, 3);
+    }
 
-  ctx.strokeStyle = '#b4bac4';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(0, 0, size, size);
-  ctx.beginPath();
-  ctx.moveTo(size / 2, 0);
-  ctx.lineTo(size / 2, size);
-  ctx.moveTo(0, size / 2);
-  ctx.lineTo(size, size / 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#9aa2af';
-  ctx.lineWidth = 2;
-  const corners = [
-    [size / 2, size / 2],
-    [0, 0],
-  ];
-  corners.forEach(([cx, cy]) => {
+    ctx.strokeStyle = '#253247';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, size, size);
     ctx.beginPath();
-    ctx.moveTo(cx - 8, cy);
-    ctx.lineTo(cx + 8, cy);
-    ctx.moveTo(cx, cy - 8);
-    ctx.lineTo(cx, cy + 8);
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
     ctx.stroke();
-  });
+
+    ctx.strokeStyle = '#384b68';
+    ctx.lineWidth = 2;
+    [
+      [size / 2, size / 2],
+      [0, 0],
+    ].forEach(([cx, cy]) => {
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy);
+      ctx.lineTo(cx + 8, cy);
+      ctx.moveTo(cx, cy - 8);
+      ctx.lineTo(cx, cy + 8);
+      ctx.stroke();
+    });
+  } else if (theme === 'grid_blueprint') {
+    ctx.fillStyle = '#1f2b3d';
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 1;
+    const step = size / 8;
+    for (let i = 1; i < 8; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#47658c';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, size, size);
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#d4d8df';
+    ctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 2400; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      const shade =
+        Math.random() > 0.5
+          ? 'rgba(255,255,255,0.06)'
+          : 'rgba(70,80,95,0.045)';
+      ctx.fillStyle = shade;
+      ctx.fillRect(x, y, 3, 3);
+    }
+
+    ctx.strokeStyle = '#b4bac4';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(0, 0, size, size);
+    ctx.beginPath();
+    ctx.moveTo(size / 2, 0);
+    ctx.lineTo(size / 2, size);
+    ctx.moveTo(0, size / 2);
+    ctx.lineTo(size, size / 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#9aa2af';
+    ctx.lineWidth = 2;
+    const corners = [
+      [size / 2, size / 2],
+      [0, 0],
+    ];
+    corners.forEach(([cx, cy]) => {
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy);
+      ctx.lineTo(cx + 8, cy);
+      ctx.moveTo(cx, cy - 8);
+      ctx.lineTo(cx, cy + 8);
+      ctx.stroke();
+    });
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -52,36 +122,96 @@ export function createFloorTileTexture(maxAnisotropy: number): THREE.CanvasTextu
   return tex;
 }
 
-export function createWallPanelTexture(maxAnisotropy: number): THREE.CanvasTexture {
+export function createWallPanelTexture(
+  maxAnisotropy: number,
+  theme: MapThemeId = 'studio',
+): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#eceff3';
-  ctx.fillRect(0, 0, size, size);
+  if (theme === 'tactical_dark') {
+    ctx.fillStyle = '#1b2434';
+    ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 1600; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(120,130,145,0.05)';
-    ctx.fillRect(x, y, 2, 2);
-  }
+    for (let i = 0; i < 1200; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      ctx.fillStyle =
+        Math.random() > 0.5 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.12)';
+      ctx.fillRect(x, y, 2, 2);
+    }
 
-  ctx.strokeStyle = '#cfd5de';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(2, 2, size - 4, size - 4);
-  ctx.beginPath();
-  ctx.moveTo(0, size * 0.5);
-  ctx.lineTo(size, size * 0.5);
-  ctx.moveTo(size * 0.5, 0);
-  ctx.lineTo(size * 0.5, size);
-  ctx.stroke();
+    ctx.strokeStyle = '#2b384e';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, size - 4, size - 4);
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.5);
+    ctx.lineTo(size, size * 0.5);
+    ctx.moveTo(size * 0.5, 0);
+    ctx.lineTo(size * 0.5, size);
+    ctx.stroke();
 
-  ctx.fillStyle = '#b9c0cc';
-  for (let i = 1; i < 8; i++) {
-    ctx.fillRect(i * (size / 8) - 1, size * 0.5 - 6, 2, 12);
+    ctx.fillStyle = '#3d4f6d';
+    for (let i = 1; i < 8; i++) {
+      ctx.fillRect(i * (size / 8) - 1, size * 0.5 - 6, 2, 12);
+    }
+  } else if (theme === 'grid_blueprint') {
+    ctx.fillStyle = '#253347';
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.lineWidth = 1.5;
+    const step = size / 8;
+    for (let i = 1; i < 8; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#47658c';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, size - 4, size - 4);
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.5);
+    ctx.lineTo(size, size * 0.5);
+    ctx.moveTo(size * 0.5, 0);
+    ctx.lineTo(size * 0.5, size);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#eceff3';
+    ctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 1600; i++) {
+      const x = Math.random() * size;
+      const y = Math.random() * size;
+      ctx.fillStyle =
+        Math.random() > 0.5
+          ? 'rgba(255,255,255,0.22)'
+          : 'rgba(120,130,145,0.05)';
+      ctx.fillRect(x, y, 2, 2);
+    }
+
+    ctx.strokeStyle = '#cfd5de';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, size - 4, size - 4);
+    ctx.beginPath();
+    ctx.moveTo(0, size * 0.5);
+    ctx.lineTo(size, size * 0.5);
+    ctx.moveTo(size * 0.5, 0);
+    ctx.lineTo(size * 0.5, size);
+    ctx.stroke();
+
+    ctx.fillStyle = '#b9c0cc';
+    for (let i = 1; i < 8; i++) {
+      ctx.fillRect(i * (size / 8) - 1, size * 0.5 - 6, 2, 12);
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);

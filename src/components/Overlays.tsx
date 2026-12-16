@@ -2,15 +2,16 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Award,
   BarChart3,
   CheckCircle2,
   ChevronDown,
   Clock,
   Crosshair,
   Download,
-  Flame,
   Gauge,
   LayoutGrid,
+  ListChecks,
   Lock,
   LogIn,
   LogOut,
@@ -39,13 +40,46 @@ import {
   Zap,
 } from 'lucide-react';
 import { LEVELS } from '../game/levels';
+import {
+  computeSkillRatings,
+  getDailyChallengesStatus,
+  getMasteryLevelInfo,
+} from '../game/progression';
+import {
+  CROSSHAIR_COLOR_PRESETS,
+  cmPer360ToRad,
+  GAME_SENS_LIST,
+  GAME_SENS_PRESETS,
+  gameSensToRad,
+  getTargetColorSpec,
+  isCustomPracticeSession,
+  MAP_THEME_PRESETS,
+  radToCmPer360,
+  radToGameSens,
+  TARGET_COLOR_PRESETS,
+} from '../game/sensitivity';
 import { WEAPON_LIST } from '../game/weapons';
+import { CrosshairGraphic } from './Crosshair';
+import {
+  LeaderboardModal,
+  ProgressionModal,
+  ProgressionTabId,
+  RankEmblem,
+  WarmupModal,
+} from './ProgressionModals';
 import { SessionAnalyticsCharts } from './SessionAnalyticsCharts';
 import {
+  AchievementDef,
+  ActivePlaylistState,
   AimStats,
+  CrosshairStyle,
+  DailyChallengeStatus,
+  GameSensPresetId,
   GlobalPlayerStats,
   LevelConfig,
   MovementTrajectory,
+  PlayerProgression,
+  PlayerSettings,
   SavedBestRecord,
   SessionConfig,
   SessionLaunchOptions,
@@ -53,6 +87,7 @@ import {
   SessionRecordsMap,
   SpeedPreset,
   UserAccountProfile,
+  WarmupPlaylistDef,
   WeaponId,
 } from '../types/game';
 
@@ -63,27 +98,29 @@ interface OverlaysProps {
   launchOptions: SessionLaunchOptions;
   recordsMap: SessionRecordsMap;
   globalStats: GlobalPlayerStats;
+  progression: PlayerProgression;
+  sessionRewards: {
+    xpEarned: number;
+    unlockedAchievements: AchievementDef[];
+    completedDaily: DailyChallengeStatus[];
+  } | null;
+  activePlaylist: ActivePlaylistState | null;
   resultRecordStatus: { isNewRecord: boolean; previousBest: number } | null;
   userProfile: UserAccountProfile | null;
   isGuest: boolean;
-  sensitivity: number;
-  crosshairScale: number;
-  fov: number;
-  volume: number;
-  muted: boolean;
+  playerSettings: PlayerSettings;
+  onUpdatePlayerSettings: (patch: Partial<PlayerSettings>) => void;
   onSelectLevel: (level: number) => void;
   onSelectSessionIndex: (index: number) => void;
   onLaunchOptionsChange: (next: SessionLaunchOptions) => void;
   onStartSession: (level: number, sessionIndex: number) => void;
+  onStartPlaylist: (playlist: WarmupPlaylistDef, level: number) => void;
+  onAdvancePlaylist: () => void;
   onBeginSession: () => void;
   onNextSession: () => void;
   onReturnToMenu: () => void;
   onResume: () => void;
   onSelectWeapon: (id: WeaponId) => void;
-  onSensitivityChange: (val: number) => void;
-  onCrosshairScaleChange: (val: number) => void;
-  onFovChange: (val: number) => void;
-  onVolumeChange: (val: number) => void;
   onToggleMute: () => void;
   onDownloadReport: () => void;
   onSignOut: () => void;
@@ -254,6 +291,647 @@ const WeaponSilhouette: React.FC<{ id: WeaponId; active: boolean }> = ({
   );
 };
 
+type SettingsTabId = 'mouse' | 'crosshair' | 'arena';
+
+const CROSSHAIR_STYLES: { id: CrosshairStyle; label: string }[] = [
+  { id: 'cross', label: 'Cruz' },
+  { id: 't_cross', label: 'Cruz T' },
+  { id: 'dot', label: 'Punto' },
+  { id: 'circle_dot', label: 'Círculo' },
+];
+
+const PlayerSettingsPanel: React.FC<{
+  settings: PlayerSettings;
+  onUpdate: (patch: Partial<PlayerSettings>) => void;
+  onToggleMute: () => void;
+  theme: 'light' | 'dark';
+}> = ({ settings, onUpdate, onToggleMute, theme }) => {
+  const isDark = theme === 'dark';
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('mouse');
+  const preset = GAME_SENS_PRESETS[settings.sensGame];
+  const currentGameSens = radToGameSens(settings.sensitivity, settings.sensGame);
+  const currentCm360 = radToCmPer360(settings.sensitivity, settings.dpi);
+
+  const [gameSensDraft, setGameSensDraft] = useState(
+    currentGameSens.toFixed(preset.decimals),
+  );
+  const [dpiDraft, setDpiDraft] = useState(String(settings.dpi));
+
+  useEffect(() => {
+    setGameSensDraft(
+      radToGameSens(settings.sensitivity, settings.sensGame).toFixed(
+        GAME_SENS_PRESETS[settings.sensGame].decimals,
+      ),
+    );
+  }, [settings.sensitivity, settings.sensGame]);
+
+  useEffect(() => {
+    setDpiDraft(String(settings.dpi));
+  }, [settings.dpi]);
+
+  const labelCls = isDark
+    ? 'text-xs font-semibold text-slate-300'
+    : 'text-xs font-bold text-slate-800';
+  const subLabelCls = isDark
+    ? 'text-[11px] font-semibold text-slate-400'
+    : 'text-[11px] font-bold text-slate-500';
+  const inputCls = isDark
+    ? 'w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white tabular-nums focus:border-orange-500 focus:outline-none'
+    : 'w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 tabular-nums focus:border-orange-500 focus:outline-none';
+  const chipInactive = isDark
+    ? 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100';
+  const tabBarBg = isDark
+    ? 'border-slate-700 bg-slate-800/80'
+    : 'border-slate-200 bg-slate-100';
+  const tabInactive = isDark
+    ? 'text-slate-300 hover:text-white'
+    : 'text-slate-600 hover:text-slate-900';
+
+  const sliderCmValue = Math.min(80, Math.max(6, Math.round(currentCm360 * 10) / 10));
+  const activeArenaSwatch =
+    MAP_THEME_PRESETS.find((m) => m.id === settings.mapTheme)?.swatchBg ??
+    '#dce1e8';
+  const activeTargetSpec = getTargetColorSpec(settings.targetColor);
+
+  return (
+    <div className="space-y-3.5">
+      {/* Segmented Settings Tabs */}
+      <div className={`grid grid-cols-3 gap-1 rounded-md border p-1 ${tabBarBg}`}>
+        {(
+          [
+            { id: 'mouse', label: 'Ratón y FOV' },
+            { id: 'crosshair', label: 'Mira' },
+            { id: 'arena', label: 'Arena y Visual' },
+          ] as { id: SettingsTabId; label: string }[]
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`cursor-pointer rounded px-2 py-1.5 text-xs font-extrabold whitespace-nowrap transition-colors ${
+              activeTab === tab.id
+                ? 'bg-orange-600 text-white shadow-sm'
+                : tabInactive
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'mouse' && (
+        <div className="space-y-3.5">
+          {/* Game Preset Selector */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className={labelCls}>Conversor de Sensibilidad</span>
+              <span className="text-[11px] font-extrabold text-orange-500 tabular-nums">
+                {currentCm360.toFixed(1)} cm / 360°
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {GAME_SENS_LIST.map((g) => {
+                const active = settings.sensGame === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => onUpdate({ sensGame: g.id as GameSensPresetId })}
+                    className={`cursor-pointer rounded border px-2 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                      active
+                        ? 'border-orange-600 bg-orange-600 text-white'
+                        : chipInactive
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* DPI + Game Sens Numeric Inputs */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className={subLabelCls}>DPI del Ratón</span>
+                <div className="flex gap-1">
+                  {[400, 800, 1600].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        const currentCm = radToCmPer360(
+                          settings.sensitivity,
+                          settings.dpi,
+                        );
+                        onUpdate({
+                          dpi: d,
+                          sensitivity: cmPer360ToRad(currentCm, d),
+                        });
+                      }}
+                      className={`cursor-pointer rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                        settings.dpi === d
+                          ? 'border-orange-500 bg-orange-600 text-white'
+                          : chipInactive
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="number"
+                min={100}
+                max={25600}
+                step={50}
+                value={dpiDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setDpiDraft(raw);
+                  const parsed = parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed >= 100 && parsed <= 25600) {
+                    const currentCm = radToCmPer360(
+                      settings.sensitivity,
+                      settings.dpi,
+                    );
+                    onUpdate({
+                      dpi: parsed,
+                      sensitivity: cmPer360ToRad(currentCm, parsed),
+                    });
+                  }
+                }}
+                onBlur={() => setDpiDraft(String(settings.dpi))}
+                className={inputCls}
+              />
+            </div>
+
+            <div>
+              <label className={`mb-1 block ${subLabelCls}`}>
+                Sensibilidad ({preset.label})
+              </label>
+              <input
+                type="number"
+                min={0.01}
+                max={50}
+                step={preset.step}
+                value={gameSensDraft}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setGameSensDraft(raw);
+                  const parsed = parseFloat(raw);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    onUpdate({
+                      sensitivity: gameSensToRad(parsed, settings.sensGame),
+                    });
+                  }
+                }}
+                onBlur={() =>
+                  setGameSensDraft(
+                    radToGameSens(settings.sensitivity, settings.sensGame).toFixed(
+                      preset.decimals,
+                    ),
+                  )
+                }
+                className={inputCls}
+              />
+            </div>
+          </div>
+
+          {/* cm/360° Slider */}
+          <div>
+            <div className="mb-1 flex justify-between text-xs">
+              <span className={labelCls}>Distancia 360° (cm/360)</span>
+              <span className="font-bold text-orange-500 tabular-nums">
+                {currentCm360.toFixed(1)} cm
+              </span>
+            </div>
+            <input
+              type="range"
+              min="6"
+              max="80"
+              step="0.5"
+              value={sliderCmValue}
+              onChange={(e) =>
+                onUpdate({
+                  sensitivity: cmPer360ToRad(
+                    parseFloat(e.target.value),
+                    settings.dpi,
+                  ),
+                })
+              }
+              className="w-full accent-orange-600"
+            />
+            <div className="flex justify-between text-[10px] font-semibold text-slate-400">
+              <span>6 cm (muy rápida)</span>
+              <span>80 cm (muy baja)</span>
+            </div>
+          </div>
+
+          {/* ADS Multiplier + FOV */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className={labelCls}>Multiplicador ADS</span>
+                <span className="text-xs font-bold text-orange-500 tabular-nums">
+                  {settings.adsMultiplier.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.3"
+                max="1.8"
+                step="0.05"
+                value={settings.adsMultiplier}
+                onChange={(e) =>
+                  onUpdate({ adsMultiplier: parseFloat(e.target.value) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className={labelCls}>FOV</span>
+                <span className="text-xs font-bold text-orange-500 tabular-nums">
+                  {settings.fov}°
+                </span>
+              </div>
+              <input
+                type="range"
+                min="60"
+                max="100"
+                step="1"
+                value={settings.fov}
+                onChange={(e) =>
+                  onUpdate({ fov: parseInt(e.target.value, 10) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+          </div>
+
+          <p
+            className={`rounded border px-2.5 py-1.5 text-[11px] font-medium ${
+              isDark
+                ? 'border-slate-700/80 bg-slate-800/60 text-slate-300'
+                : 'border-slate-200 bg-slate-100/80 text-slate-600'
+            }`}
+          >
+            Entrada cruda de ratón (Raw Input) activa al bloquear puntero · Guardado automático.
+          </p>
+        </div>
+      )}
+
+      {activeTab === 'crosshair' && (
+        <div className="space-y-3">
+          {/* Live Crosshair Preview over active arena & target */}
+          <div
+            className="relative flex h-24 w-full items-center justify-center overflow-hidden rounded-md border border-slate-500/40"
+            style={{ backgroundColor: activeArenaSwatch }}
+          >
+            <div
+              className="h-9 w-9 rounded-full shadow-md"
+              style={{
+                background: `radial-gradient(circle at 35% 30%, ${activeTargetSpec.hex}, #0f172a 145%)`,
+                opacity: 0.9,
+              }}
+            />
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <CrosshairGraphic
+                style={settings.crosshairStyle}
+                color={settings.crosshairColor}
+                thickness={settings.crosshairThickness}
+                length={settings.crosshairLength}
+                gap={settings.crosshairGap}
+                centerDot={settings.crosshairCenterDot}
+                outline={settings.crosshairOutline}
+                scale={settings.crosshairScale}
+              />
+            </div>
+            <span className="absolute right-2 bottom-1.5 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-bold text-white">
+              Vista previa en vivo
+            </span>
+          </div>
+
+          {/* Style + Color */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <span className={`mb-1 block ${labelCls}`}>Estilo de Mira</span>
+              <div className="grid grid-cols-2 gap-1">
+                {CROSSHAIR_STYLES.map((st) => {
+                  const active = settings.crosshairStyle === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onUpdate({ crosshairStyle: st.id })}
+                      className={`cursor-pointer rounded border px-2 py-1 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                        active
+                          ? 'border-orange-600 bg-orange-600 text-white'
+                          : chipInactive
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <span className={`mb-1 block ${labelCls}`}>Color de Mira</span>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {CROSSHAIR_COLOR_PRESETS.map((c) => {
+                  const active = settings.crosshairColor === c.hex;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      title={c.label}
+                      onClick={() => onUpdate({ crosshairColor: c.hex })}
+                      className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded border transition-transform ${
+                        active
+                          ? 'scale-110 border-2 border-orange-500 ring-2 ring-orange-400/50'
+                          : 'border-slate-400/60 hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: c.hex }}
+                    >
+                      {active && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-slate-900" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Geometry sliders */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <div className="mb-0.5 flex justify-between">
+                <span className={subLabelCls}>Escala</span>
+                <span className="text-[11px] font-bold text-orange-500 tabular-nums">
+                  {settings.crosshairScale.toFixed(1)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.6"
+                max="1.8"
+                step="0.1"
+                value={settings.crosshairScale}
+                onChange={(e) =>
+                  onUpdate({ crosshairScale: parseFloat(e.target.value) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+
+            <div>
+              <div className="mb-0.5 flex justify-between">
+                <span className={subLabelCls}>Grosor</span>
+                <span className="text-[11px] font-bold text-orange-500 tabular-nums">
+                  {settings.crosshairThickness} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min="1"
+                max="4"
+                step="0.5"
+                value={settings.crosshairThickness}
+                onChange={(e) =>
+                  onUpdate({ crosshairThickness: parseFloat(e.target.value) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+
+            <div>
+              <div className="mb-0.5 flex justify-between">
+                <span className={subLabelCls}>Longitud</span>
+                <span className="text-[11px] font-bold text-orange-500 tabular-nums">
+                  {settings.crosshairLength} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min="3"
+                max="14"
+                step="1"
+                value={settings.crosshairLength}
+                onChange={(e) =>
+                  onUpdate({ crosshairLength: parseInt(e.target.value, 10) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+
+            <div>
+              <div className="mb-0.5 flex justify-between">
+                <span className={subLabelCls}>Apertura</span>
+                <span className="text-[11px] font-bold text-orange-500 tabular-nums">
+                  {settings.crosshairGap} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="10"
+                step="1"
+                value={settings.crosshairGap}
+                onChange={(e) =>
+                  onUpdate({ crosshairGap: parseInt(e.target.value, 10) })
+                }
+                className="w-full accent-orange-600"
+              />
+            </div>
+          </div>
+
+          {/* Toggles */}
+          <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({ crosshairCenterDot: !settings.crosshairCenterDot })
+              }
+              className={`cursor-pointer rounded border px-2 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                settings.crosshairCenterDot
+                  ? 'border-orange-600 bg-orange-600 text-white'
+                  : chipInactive
+              }`}
+            >
+              Punto central
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({ crosshairOutline: !settings.crosshairOutline })
+              }
+              className={`cursor-pointer rounded border px-2 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                settings.crosshairOutline
+                  ? 'border-orange-600 bg-orange-600 text-white'
+                  : chipInactive
+              }`}
+            >
+              Contorno
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({ crosshairDynamic: !settings.crosshairDynamic })
+              }
+              className={`cursor-pointer rounded border px-2 py-1.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
+                settings.crosshairDynamic
+                  ? 'border-orange-600 bg-orange-600 text-white'
+                  : chipInactive
+              }`}
+            >
+              Dinámica
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'arena' && (
+        <div className="space-y-3.5">
+          {/* Map Theme Selector */}
+          <div>
+            <span className={`mb-1.5 block ${labelCls}`}>Tema de la Arena</span>
+            <div className="grid grid-cols-3 gap-2">
+              {MAP_THEME_PRESETS.map((m) => {
+                const active = settings.mapTheme === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onUpdate({ mapTheme: m.id })}
+                    className={`flex cursor-pointer flex-col items-start rounded-md border p-2 text-left transition-colors ${
+                      active
+                        ? 'border-orange-600 bg-orange-600 text-white'
+                        : chipInactive
+                    }`}
+                  >
+                    <div className="flex w-full items-center gap-1.5">
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/30"
+                        style={{ backgroundColor: m.swatchBg }}
+                      />
+                      <span className="truncate text-[11px] font-extrabold">
+                        {m.label}
+                      </span>
+                    </div>
+                    <span
+                      className={`mt-1 line-clamp-2 text-[10px] leading-tight ${
+                        active
+                          ? 'text-orange-100'
+                          : isDark
+                            ? 'text-slate-400'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {m.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Target Color Accessibility */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className={labelCls}>Color de Objetivos</span>
+              <span className={subLabelCls}>Contraste y daltonismo</span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {TARGET_COLOR_PRESETS.map((tc) => {
+                const active = settings.targetColor === tc.id;
+                return (
+                  <button
+                    key={tc.id}
+                    type="button"
+                    onClick={() => onUpdate({ targetColor: tc.id })}
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded border px-1.5 py-1.5 text-[10px] font-bold whitespace-nowrap transition-colors ${
+                      active
+                        ? 'border-orange-600 bg-orange-600 text-white'
+                        : chipInactive
+                    }`}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-white/40"
+                      style={{ backgroundColor: tc.hex }}
+                    />
+                    {tc.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Weapon Viewmodel Visibility */}
+          <div className="flex items-center justify-between rounded-md border border-slate-500/25 px-3 py-2">
+            <div>
+              <div className={labelCls}>Arma en 1ª persona</div>
+              <div className={subLabelCls}>
+                Ocúltala para despejar la esquina inferior derecha
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUpdate({ showWeapon: !settings.showWeapon })}
+              className={`cursor-pointer rounded border px-3 py-1 text-xs font-extrabold whitespace-nowrap transition-colors ${
+                settings.showWeapon
+                  ? 'border-orange-600 bg-orange-600 text-white'
+                  : chipInactive
+              }`}
+            >
+              {settings.showWeapon ? 'Visible' : 'Oculta'}
+            </button>
+          </div>
+
+          {/* Volume & Mute */}
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <span className={labelCls}>Volumen General</span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-orange-500 tabular-nums">
+                  {settings.muted
+                    ? 'Silenciado'
+                    : `${Math.round(settings.volume * 100)}%`}
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className={`cursor-pointer rounded border px-2 py-0.5 text-[11px] font-bold ${chipInactive}`}
+                >
+                  {settings.muted ? 'Activar' : 'Silenciar'}
+                </button>
+              </div>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={settings.volume}
+              onChange={(e) => {
+                const vol = parseFloat(e.target.value);
+                onUpdate({ volume: vol, muted: vol === 0 ? true : false });
+              }}
+              className="w-full accent-orange-600"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const Overlays: React.FC<OverlaysProps> = ({
   stats,
   selectedLevel,
@@ -261,27 +939,25 @@ export const Overlays: React.FC<OverlaysProps> = ({
   launchOptions,
   recordsMap,
   globalStats,
+  progression,
+  sessionRewards,
+  activePlaylist,
   resultRecordStatus,
   userProfile,
   isGuest,
-  sensitivity,
-  crosshairScale,
-  fov,
-  volume,
-  muted,
+  playerSettings,
+  onUpdatePlayerSettings,
   onSelectLevel,
   onSelectSessionIndex,
   onLaunchOptionsChange,
   onStartSession,
+  onStartPlaylist,
+  onAdvancePlaylist,
   onBeginSession,
   onNextSession,
   onReturnToMenu,
   onResume,
   onSelectWeapon,
-  onSensitivityChange,
-  onCrosshairScaleChange,
-  onFovChange,
-  onVolumeChange,
   onToggleMute,
   onDownloadReport,
   onSignOut,
@@ -291,7 +967,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
 }) => {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [statsOpen, setStatsOpen] = useState(false);
+  const [progressionModalTab, setProgressionModalTab] =
+    useState<ProgressionTabId | null>(null);
+  const [warmupOpen, setWarmupOpen] = useState(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [nicknameDraft, setNicknameDraft] = useState('');
@@ -326,7 +1005,13 @@ export const Overlays: React.FC<OverlaysProps> = ({
       } else if (e.key === 'Enter') {
         if (target && target.tagName === 'BUTTON') return;
         e.preventDefault();
-        if (resultsHasNext) {
+        if (activePlaylist) {
+          if (activePlaylist.stepIndex + 1 < activePlaylist.steps.length) {
+            onAdvancePlaylist();
+          } else {
+            onReturnToMenu();
+          }
+        } else if (resultsHasNext) {
           onNextSession();
         } else {
           onReturnToMenu();
@@ -340,7 +1025,9 @@ export const Overlays: React.FC<OverlaysProps> = ({
     stats.phase,
     stats.level,
     stats.sessionIndex,
+    activePlaylist,
     resultsHasNext,
+    onAdvancePlaylist,
     onStartSession,
     onNextSession,
     onReturnToMenu,
@@ -377,10 +1064,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
         (s) => s.index === continueTarget.sessionIndex,
       ) ?? continueLevelCfg.sessions[0];
 
-    const globalAvgAccuracy =
-      globalStats.totalShots > 0
-        ? Math.round((globalStats.totalHits / globalStats.totalShots) * 100)
-        : 0;
+    const ratings = computeSkillRatings(recordsMap);
+    const mastery = getMasteryLevelInfo(progression.xp);
+    const dailyList = getDailyChallengesStatus(progression);
+    const completedDailyCount = dailyList.filter((d) => d.completed).length;
 
     const speedPresets: { id: SpeedPreset; label: string }[] = [
       {
@@ -633,7 +1320,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
                       continueSessionCfg.index,
                     )
                   }
-                  className="flex cursor-pointer items-center gap-2.5 rounded-md border border-orange-500 bg-orange-600 px-3.5 py-2 text-left text-white shadow-sm transition-colors hover:bg-orange-500"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md border border-orange-500 bg-orange-600 px-3.5 py-2 text-left text-white shadow-sm transition-colors hover:bg-orange-500 whitespace-nowrap shrink-0"
                 >
                   <Play className="h-4 w-4 shrink-0 fill-current" />
                   <div className="leading-tight">
@@ -648,17 +1335,35 @@ export const Overlays: React.FC<OverlaysProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setStatsOpen(true)}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100"
+                  onClick={() => setWarmupOpen(true)}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100 whitespace-nowrap shrink-0"
                 >
-                  <BarChart3 className="h-4 w-4 text-sky-600" />
-                  Estadísticas
+                  <ListChecks className="h-4 w-4 text-orange-600" />
+                  Rutinas
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setProgressionModalTab('rank')}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100 whitespace-nowrap shrink-0"
+                >
+                  <Award className="h-4 w-4 text-sky-600" />
+                  Progreso
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setLeaderboardOpen(true)}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100 whitespace-nowrap shrink-0"
+                >
+                  <Trophy className="h-4 w-4 text-amber-600" />
+                  Ranking
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSettingsOpen(true)}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100"
+                  className="flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-extrabold text-slate-800 shadow-sm hover:bg-slate-100 whitespace-nowrap shrink-0"
                 >
                   <SlidersHorizontal className="h-4 w-4 text-slate-700" />
                   Ajustes
@@ -667,10 +1372,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 <button
                   type="button"
                   onClick={onToggleMute}
-                  title={muted ? 'Activar sonido (M)' : 'Silenciar (M)'}
-                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 shadow-sm hover:bg-slate-100"
+                  title={playerSettings.muted ? 'Activar sonido (M)' : 'Silenciar (M)'}
+                  className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md border border-slate-300 bg-white text-slate-800 shadow-sm hover:bg-slate-100 shrink-0"
                 >
-                  {muted ? (
+                  {playerSettings.muted ? (
                     <VolumeX className="h-4 w-4 text-red-600" />
                   ) : (
                     <Volume2 className="h-4 w-4 text-slate-800" />
@@ -682,7 +1387,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
                   <button
                     type="button"
                     onClick={() => setProfileMenuOpen((v) => !v)}
-                    className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-extrabold text-slate-900 shadow-sm hover:bg-slate-100"
+                    className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-extrabold text-slate-900 shadow-sm hover:bg-slate-100 whitespace-nowrap shrink-0"
                   >
                     {userProfile?.photoUrl ? (
                       <img
@@ -720,7 +1425,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
                             type="button"
                             onClick={() => {
                               setProfileMenuOpen(false);
-                              setStatsOpen(true);
+                              setProgressionModalTab('stats');
                             }}
                             className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-slate-100"
                           >
@@ -766,7 +1471,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
                             type="button"
                             onClick={() => {
                               setProfileMenuOpen(false);
-                              setStatsOpen(true);
+                              setProgressionModalTab('stats');
                             }}
                             className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-left text-xs font-bold text-slate-800 hover:bg-slate-100"
                           >
@@ -791,6 +1496,59 @@ export const Overlays: React.FC<OverlaysProps> = ({
                   )}
                 </div>
               </div>
+            </div>
+
+            {/* Compact Single-Line Rank, Mastery & Daily Challenges Summary */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 text-xs font-bold text-slate-700">
+              <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+                <button
+                  type="button"
+                  onClick={() => setProgressionModalTab('rank')}
+                  className="flex cursor-pointer items-center gap-1.5 text-slate-900 hover:text-orange-600"
+                >
+                  <RankEmblem tierId={ratings.tierId} size="sm" />
+                  <span>
+                    Rango {ratings.tierLabel} ({ratings.overall} pts)
+                  </span>
+                </button>
+                <span aria-hidden="true" className="text-slate-400">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProgressionModalTab('rank')}
+                  className="cursor-pointer text-slate-700 hover:text-orange-600"
+                >
+                  Maestría Nv. {mastery.level}
+                </button>
+                <span aria-hidden="true" className="text-slate-400">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProgressionModalTab('daily')}
+                  className="cursor-pointer text-slate-700 hover:text-orange-600"
+                >
+                  Retos diarios: {completedDailyCount}/{dailyList.length}
+                </button>
+                <span aria-hidden="true" className="text-slate-400">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setProgressionModalTab('achievements')}
+                  className="cursor-pointer text-slate-700 hover:text-orange-600"
+                >
+                  Logros: {progression.unlockedAchievements.length}/12
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWarmupOpen(true)}
+                className="cursor-pointer text-xs font-extrabold text-orange-600 hover:underline whitespace-nowrap"
+              >
+                Iniciar rutina guiada →
+              </button>
             </div>
 
             {/* ROW 2: 1. Weapon Selector (Large + Silhouettes) + 2. Levels 1-5 (Progress & Locks) */}
@@ -1003,7 +1761,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
               <div className="flex flex-wrap items-center gap-3">
                 <span>
-                  Controles: WASD Mover · Clic Izq. Disparar · Clic Der. Apuntar · R Recargar · Esc Pausa
+                  Controles: Ratón Apuntar · Clic Izq. Disparar · Clic Der. Mira ADS · R Recargar · 1-3 Arma · Esc Pausa
                 </span>
                 {isGuest && (
                   <button
@@ -1030,7 +1788,12 @@ export const Overlays: React.FC<OverlaysProps> = ({
         {/* =============================================================== */}
         {/* SUB-MODAL A: PERSONALIZAR SESIÓN SELECCIONADA (ONLY APPLICABLE) */}
         {/* =============================================================== */}
-        {customizeOpen && (
+        {customizeOpen && (() => {
+          const isCustomForSelected = isCustomPracticeSession(
+            selectedSession.mode,
+            launchOptions,
+          );
+          return (
           <div
             className="fixed inset-0 z-40 flex items-center justify-center p-4"
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.55)' }}
@@ -1039,7 +1802,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
               className="w-full max-w-lg rounded-lg border border-slate-300 p-6 text-slate-900 shadow-2xl"
               style={{ backgroundColor: 'rgba(248, 250, 252, 0.99)' }}
             >
-              <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-3">
                 <div>
                   <div className="text-[11px] font-extrabold tracking-wider text-orange-600 uppercase">
                     Personalizar · Nivel {activeLevelCfg.level}
@@ -1055,6 +1818,36 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 >
                   <X className="h-4 w-4" />
                 </button>
+              </div>
+
+              <div
+                className={`mb-4 flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs font-bold ${
+                  isCustomForSelected
+                    ? 'border-amber-300 bg-amber-50 text-amber-900'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                }`}
+              >
+                <span>
+                  {isCustomForSelected
+                    ? 'Práctica libre: no guarda récords oficiales ni desbloquea niveles.'
+                    : 'Sesión oficial: guarda récord y cuenta para desbloquear niveles.'}
+                </span>
+                {isCustomForSelected && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onLaunchOptionsChange({
+                        durationOverride: null,
+                        speedPreset: 'level',
+                        trajectory: 'random',
+                        reactionLifetimeOverride: null,
+                      })
+                    }
+                    className="shrink-0 cursor-pointer rounded border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
+                  >
+                    Por nivel
+                  </button>
+                )}
               </div>
 
               <div className="space-y-4">
@@ -1216,7 +2009,8 @@ export const Overlays: React.FC<OverlaysProps> = ({
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* =============================================================== */}
         {/* SUB-MODAL B: AJUSTES (SENSIBILIDAD, MIRA, FOV, VOLUMEN)        */}
@@ -1227,7 +2021,7 @@ export const Overlays: React.FC<OverlaysProps> = ({
             style={{ backgroundColor: 'rgba(15, 23, 42, 0.55)' }}
           >
             <div
-              className="w-full max-w-md rounded-lg border border-slate-300 p-6 text-slate-900 shadow-2xl"
+              className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-300 p-6 text-slate-900 shadow-2xl"
               style={{ backgroundColor: 'rgba(248, 250, 252, 0.99)' }}
             >
               <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
@@ -1244,90 +2038,14 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 </button>
               </div>
 
-              <div className="space-y-4">
-                <div>
-                  <div className="mb-1 flex justify-between text-xs font-bold text-slate-800">
-                    <span>Sensibilidad del Ratón</span>
-                    <span className="tabular-nums text-orange-600">
-                      {(sensitivity * 1000).toFixed(1)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.0006"
-                    max="0.005"
-                    step="0.0001"
-                    value={sensitivity}
-                    onChange={(e) => onSensitivityChange(parseFloat(e.target.value))}
-                    className="w-full accent-orange-600"
-                  />
-                </div>
+              <PlayerSettingsPanel
+                settings={playerSettings}
+                onUpdate={onUpdatePlayerSettings}
+                onToggleMute={onToggleMute}
+                theme="light"
+              />
 
-                <div>
-                  <div className="mb-1 flex justify-between text-xs font-bold text-slate-800">
-                    <span>Tamaño del Puntero Rojo</span>
-                    <span className="tabular-nums text-orange-600">
-                      {crosshairScale.toFixed(1)}x
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.7"
-                    max="1.8"
-                    step="0.1"
-                    value={crosshairScale}
-                    onChange={(e) =>
-                      onCrosshairScaleChange(parseFloat(e.target.value))
-                    }
-                    className="w-full accent-red-600"
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1 flex justify-between text-xs font-bold text-slate-800">
-                    <span>Campo de Visión (FOV)</span>
-                    <span className="tabular-nums text-orange-600">{fov}°</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="60"
-                    max="100"
-                    step="1"
-                    value={fov}
-                    onChange={(e) => onFovChange(parseInt(e.target.value, 10))}
-                    className="w-full accent-orange-600"
-                  />
-                </div>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between text-xs font-bold text-slate-800">
-                    <span>Volumen General</span>
-                    <div className="flex items-center gap-2">
-                      <span className="tabular-nums text-orange-600">
-                        {muted ? 'Silenciado' : `${Math.round(volume * 100)}%`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onToggleMute}
-                        className="cursor-pointer rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
-                      >
-                        {muted ? 'Activar' : 'Silenciar'}
-                      </button>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.05"
-                    value={volume}
-                    onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-                    className="w-full accent-orange-600"
-                  />
-                </div>
-              </div>
-
-              <div className="mt-6 flex justify-end border-t border-slate-200 pt-4">
+              <div className="mt-5 flex justify-end border-t border-slate-200 pt-4">
                 <button
                   type="button"
                   onClick={() => setSettingsOpen(false)}
@@ -1340,90 +2058,34 @@ export const Overlays: React.FC<OverlaysProps> = ({
           </div>
         )}
 
-        {/* =============================================================== */}
-        {/* SUB-MODAL C: ESTADÍSTICAS GLOBALES                              */}
-        {/* =============================================================== */}
-        {statsOpen && (
-          <div
-            className="fixed inset-0 z-40 flex items-center justify-center p-4"
-            style={{ backgroundColor: 'rgba(15, 23, 42, 0.55)' }}
-          >
-            <div
-              className="w-full max-w-md rounded-lg border border-slate-300 p-6 text-slate-900 shadow-2xl"
-              style={{ backgroundColor: 'rgba(248, 250, 252, 0.99)' }}
-            >
-              <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
-                <div className="flex items-center gap-2">
-                  <BarChart3 className="h-4 w-4 text-sky-600" />
-                  <h3 className="text-lg font-black">Estadísticas Globales</h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStatsOpen(false)}
-                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+        <ProgressionModal
+          open={progressionModalTab !== null}
+          initialTab={progressionModalTab ?? 'rank'}
+          recordsMap={recordsMap}
+          globalStats={globalStats}
+          progression={progression}
+          isGuest={isGuest}
+          onClose={() => setProgressionModalTab(null)}
+        />
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-md border border-slate-200 bg-white p-3">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">
-                    Puntos Totales
-                  </div>
-                  <div className="mt-1 text-2xl font-black tabular-nums text-orange-600">
-                    {globalStats.totalScore.toLocaleString('es-ES')}
-                  </div>
-                </div>
+        <WarmupModal
+          open={warmupOpen}
+          selectedLevel={selectedLevel}
+          onStartPlaylist={onStartPlaylist}
+          onClose={() => setWarmupOpen(false)}
+        />
 
-                <div className="rounded-md border border-slate-200 bg-white p-3">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">
-                    Precisión Promedio
-                  </div>
-                  <div className="mt-1 text-2xl font-black tabular-nums text-sky-600">
-                    {globalAvgAccuracy}%
-                  </div>
-                </div>
-
-                <div className="rounded-md border border-slate-200 bg-white p-3">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">
-                    Racha de Días
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5 text-2xl font-black tabular-nums text-emerald-600">
-                    <Flame className="h-5 w-5 text-orange-500" />
-                    {globalStats.dayStreak}
-                  </div>
-                </div>
-
-                <div className="rounded-md border border-slate-200 bg-white p-3">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">
-                    Sesiones Jugadas
-                  </div>
-                  <div className="mt-1 text-2xl font-black tabular-nums text-slate-900">
-                    {globalStats.totalSessions}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 flex items-center justify-between rounded-md border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700">
-                <span>Headshots Totales</span>
-                <span className="tabular-nums text-amber-600">
-                  {globalStats.totalHeadshots}
-                </span>
-              </div>
-
-              <div className="mt-5 flex justify-end border-t border-slate-200 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setStatsOpen(false)}
-                  className="cursor-pointer rounded-md bg-slate-900 px-5 py-2 text-xs font-extrabold text-white hover:bg-slate-800"
-                >
-                  Cerrar
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <LeaderboardModal
+          open={leaderboardOpen}
+          isGuest={isGuest}
+          userProfile={userProfile}
+          recordsMap={recordsMap}
+          globalStats={globalStats}
+          progression={progression}
+          selectedLevel={selectedLevel}
+          selectedSessionIndex={selectedSessionIndex}
+          onClose={() => setLeaderboardOpen(false)}
+        />
 
         {/* =============================================================== */}
         {/* SUB-MODAL D: PERFIL DEL JUGADOR                                 */}
@@ -1628,14 +2290,33 @@ export const Overlays: React.FC<OverlaysProps> = ({
           className="w-full max-w-sm rounded-lg border border-slate-700/90 p-6 text-center text-white shadow-2xl"
           style={{ backgroundColor: 'rgba(15, 23, 42, 0.92)' }}
         >
-          <div className="text-[11px] font-bold tracking-widest text-orange-400 uppercase">
-            Nivel {stats.level} · Sesión {stats.sessionIndex + 1}
+          <div className="text-[11px] font-bold tracking-widest text-orange-400 uppercase tabular-nums">
+            {activePlaylist
+              ? `${activePlaylist.title} · Paso ${activePlaylist.stepIndex + 1}/${activePlaylist.steps.length}`
+              : `Nivel ${stats.level} · Sesión ${stats.sessionIndex + 1}`}
           </div>
           <h2 className="mt-1 text-xl font-extrabold">{stats.sessionName}</h2>
 
-          <div className="mx-auto mt-2 inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1 text-xs font-bold tabular-nums text-slate-200">
-            <Clock className="h-3.5 w-3.5 text-orange-400" />
-            {formatSeconds(stats.duration)}
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+            <div className="inline-flex items-center gap-1.5 rounded bg-slate-800 px-3 py-1 text-xs font-bold tabular-nums text-slate-200">
+              <Clock className="h-3.5 w-3.5 text-orange-400" />
+              {formatSeconds(stats.duration)}
+            </div>
+            <span
+              className={`rounded px-2.5 py-1 text-[11px] font-extrabold ${
+                activePlaylist
+                  ? 'bg-sky-500/20 text-sky-300'
+                  : stats.isCustomSession
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-emerald-500/20 text-emerald-300'
+              }`}
+            >
+              {activePlaylist
+                ? 'Rutina guiada'
+                : stats.isCustomSession
+                  ? 'Práctica libre · Sin récord oficial'
+                  : 'Sesión oficial'}
+            </span>
           </div>
 
           <p className="mt-3 text-xs leading-relaxed text-slate-300">
@@ -1676,13 +2357,13 @@ export const Overlays: React.FC<OverlaysProps> = ({
         style={{ backgroundColor: 'rgba(15, 23, 42, 0.58)' }}
       >
         <div
-          className="w-full max-w-md rounded-lg border border-slate-700 p-6 text-white shadow-2xl"
+          className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-lg border border-slate-700 p-6 text-white shadow-2xl"
           style={{ backgroundColor: 'rgba(15, 23, 42, 0.97)' }}
         >
-          <div className="mb-5 flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
             <div>
               <div className="text-[11px] font-bold tracking-wider text-orange-400 uppercase">
-                Nivel {stats.level} · Sesión {stats.sessionIndex + 1} ({stats.sessionName})
+                Nivel {stats.level} · Sesión {stats.sessionIndex + 1} · {stats.sessionName}
               </div>
               <h2 className="text-lg font-bold tracking-tight">Pausa & Configuración</h2>
             </div>
@@ -1691,12 +2372,12 @@ export const Overlays: React.FC<OverlaysProps> = ({
               onClick={onToggleMute}
               className="flex cursor-pointer items-center gap-1.5 rounded border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
             >
-              {muted ? (
+              {playerSettings.muted ? (
                 <VolumeX className="h-4 w-4 text-red-400" />
               ) : (
                 <Volume2 className="h-4 w-4 text-emerald-400" />
               )}
-              {muted ? 'Silenciado' : 'Sonido'}
+              {playerSettings.muted ? 'Silenciado' : 'Sonido'}
             </button>
           </div>
 
@@ -1726,59 +2407,12 @@ export const Overlays: React.FC<OverlaysProps> = ({
               </div>
             </div>
 
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-semibold text-slate-300">
-                <span>Sensibilidad del Ratón</span>
-                <span className="tabular-nums text-orange-400">
-                  {(sensitivity * 1000).toFixed(1)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0.0006"
-                max="0.005"
-                step="0.0001"
-                value={sensitivity}
-                onChange={(e) => onSensitivityChange(parseFloat(e.target.value))}
-                className="w-full accent-orange-500"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-semibold text-slate-300">
-                <span className="flex items-center gap-1.5">
-                  <Crosshair className="h-3.5 w-3.5 text-red-500" /> Tamaño Puntero Rojo
-                </span>
-                <span className="tabular-nums text-orange-400">
-                  {crosshairScale.toFixed(1)}x
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0.7"
-                max="1.8"
-                step="0.1"
-                value={crosshairScale}
-                onChange={(e) => onCrosshairScaleChange(parseFloat(e.target.value))}
-                className="w-full accent-red-500"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-xs font-semibold text-slate-300">
-                <span>Campo de Visión (FOV)</span>
-                <span className="tabular-nums text-orange-400">{fov}°</span>
-              </div>
-              <input
-                type="range"
-                min="60"
-                max="100"
-                step="1"
-                value={fov}
-                onChange={(e) => onFovChange(parseInt(e.target.value, 10))}
-                className="w-full accent-orange-500"
-              />
-            </div>
+            <PlayerSettingsPanel
+              settings={playerSettings}
+              onUpdate={onUpdatePlayerSettings}
+              onToggleMute={onToggleMute}
+              theme="dark"
+            />
           </div>
 
           <button
@@ -1864,6 +2498,10 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 <span className="text-xs font-semibold text-amber-300">
                   · Modo invitado (sin guardar)
                 </span>
+              ) : stats.isCustomSession ? (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-extrabold text-amber-300">
+                  Práctica libre · Sin récord oficial
+                </span>
               ) : isNewRecord ? (
                 <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-xs font-extrabold text-amber-300">
                   <Sparkles className="h-3.5 w-3.5" />
@@ -1874,7 +2512,8 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 </span>
               ) : currentRecord > 0 ? (
                 <span className="text-xs font-semibold text-slate-300 tabular-nums">
-                  · Récord: {currentRecord} pts
+                  · Récord: {currentRecord} pts ({stats.score - currentRecord >= 0 ? '+' : ''}
+                  {stats.score - currentRecord})
                 </span>
               ) : null}
             </div>
@@ -1888,6 +2527,45 @@ export const Overlays: React.FC<OverlaysProps> = ({
               Niveles / Sesiones
             </button>
           </div>
+
+          {/* ZONE 1.5: PROGRESSION REWARDS & PLAYLIST PROGRESS STRIP */}
+          {(sessionRewards || activePlaylist) && (
+            <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-slate-900/90 px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {sessionRewards && (
+                  <span className="font-extrabold text-sky-400 tabular-nums">
+                    +{sessionRewards.xpEarned} XP
+                  </span>
+                )}
+                {sessionRewards?.completedDaily.map((dc) => (
+                  <span
+                    key={dc.id}
+                    className="font-bold text-emerald-400"
+                  >
+                    · Reto completado: {dc.title}
+                  </span>
+                ))}
+                {sessionRewards?.unlockedAchievements.map((ach) => (
+                  <span
+                    key={ach.id}
+                    className="font-bold text-amber-300"
+                  >
+                    · Logro desbloqueado: {ach.title}
+                  </span>
+                ))}
+              </div>
+              {activePlaylist && (
+                <div className="font-bold text-slate-200 tabular-nums">
+                  {activePlaylist.stepIndex + 1 >= activePlaylist.steps.length
+                    ? `Rutina completada · ${activePlaylist.accumulatedScore} pts totales · ${Math.round(
+                        activePlaylist.accumulatedAccuracySum /
+                          Math.max(1, activePlaylist.steps.length),
+                      )}% media`
+                    : `${activePlaylist.title} · Paso ${activePlaylist.stepIndex + 1}/${activePlaylist.steps.length} completado`}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* ZONE 2: FLEXIBLE CENTRAL ZONE (KPI STRIP + ADAPTIVE CHARTS) */}
           <div className="mt-2.5 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto lg:overflow-hidden">
@@ -1956,10 +2634,15 @@ export const Overlays: React.FC<OverlaysProps> = ({
                   <div className="text-[10px] font-semibold tracking-wide text-slate-400 uppercase">
                     Aciertos / Fallos
                   </div>
-                  <div className="mt-0.5 text-lg font-bold text-white tabular-nums">
-                    <span className="text-emerald-400">{stats.hits}</span>
-                    <span className="text-slate-500"> / </span>
-                    <span className="text-rose-400">{stats.misses}</span>
+                  <div className="mt-0.5 flex items-baseline justify-between gap-1 text-lg font-bold text-white tabular-nums">
+                    <span>
+                      <span className="text-emerald-400">{stats.hits}</span>
+                      <span className="text-slate-500"> / </span>
+                      <span className="text-rose-400">{stats.misses}</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      {stats.hitsPerMinute}/m
+                    </span>
                   </div>
                 </div>
 
@@ -1967,8 +2650,15 @@ export const Overlays: React.FC<OverlaysProps> = ({
                   <div className="text-[10px] font-semibold tracking-wide text-slate-400 uppercase">
                     Reacción prom.
                   </div>
-                  <div className="mt-0.5 text-lg font-bold text-white tabular-nums">
-                    {stats.avgReactionMs > 0 ? `${stats.avgReactionMs} ms` : '—'}
+                  <div className="mt-0.5 flex items-baseline justify-between gap-1 text-lg font-bold text-white tabular-nums">
+                    <span>
+                      {stats.avgReactionMs > 0 ? `${stats.avgReactionMs} ms` : '—'}
+                    </span>
+                    {stats.minReactionMs > 0 && (
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        mín {stats.minReactionMs}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -2033,7 +2723,28 @@ export const Overlays: React.FC<OverlaysProps> = ({
                 </span>
               </button>
 
-              {resultsHasNext ? (
+              {activePlaylist ? (
+                activePlaylist.stepIndex + 1 < activePlaylist.steps.length ? (
+                  <button
+                    type="button"
+                    onClick={onAdvancePlaylist}
+                    className="flex cursor-pointer items-center gap-2 rounded-md bg-orange-600 px-5 py-2.5 text-sm font-extrabold whitespace-nowrap text-white shadow-sm transition-colors hover:bg-orange-500 tabular-nums"
+                  >
+                    Siguiente paso ({activePlaylist.stepIndex + 2}/
+                    {activePlaylist.steps.length})
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onReturnToMenu}
+                    className="flex cursor-pointer items-center gap-2 rounded-md bg-emerald-600 px-5 py-2.5 text-sm font-extrabold whitespace-nowrap text-white shadow-sm transition-colors hover:bg-emerald-500"
+                  >
+                    Finalizar rutina
+                    <CheckCircle2 className="h-4 w-4" />
+                  </button>
+                )
+              ) : resultsHasNext ? (
                 <button
                   type="button"
                   onClick={onNextSession}

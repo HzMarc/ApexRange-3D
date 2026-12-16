@@ -1,4 +1,156 @@
 import React from 'react';
+import { CrosshairStyle } from '../types/game';
+
+export interface CrosshairGraphicProps {
+  style: CrosshairStyle;
+  color: string;
+  thickness: number;
+  length: number;
+  gap: number;
+  centerDot: boolean;
+  outline: boolean;
+  scale?: number;
+  bloomPx?: number;
+  hitActive?: boolean;
+  hitZone?: 'head' | 'body' | null;
+  isTrackingMode?: boolean;
+  isTrackingOnTarget?: boolean;
+}
+
+export const CrosshairGraphic: React.FC<CrosshairGraphicProps> = ({
+  style,
+  color,
+  thickness,
+  length,
+  gap,
+  centerDot,
+  outline,
+  scale = 1,
+  bloomPx = 0,
+  hitActive = false,
+  hitZone = null,
+  isTrackingMode = false,
+  isTrackingOnTarget = false,
+}) => {
+  const effGap = (gap + bloomPx) * scale;
+  const effLen = length * scale;
+  const effThick = Math.max(1, thickness * scale);
+  const isHeadshotHit = hitActive && hitZone === 'head';
+
+  const activeColor =
+    isTrackingMode && isTrackingOnTarget
+      ? color.toLowerCase() === '#22c55e'
+        ? '#fbbf24'
+        : '#22c55e'
+      : color;
+
+  const arms: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  if (style === 'cross' || style === 't_cross') {
+    if (style === 'cross') {
+      arms.push({ x1: 0, y1: -effGap, x2: 0, y2: -(effGap + effLen) });
+    }
+    arms.push({ x1: 0, y1: effGap, x2: 0, y2: effGap + effLen });
+    arms.push({ x1: -effGap, y1: 0, x2: -(effGap + effLen), y2: 0 });
+    arms.push({ x1: effGap, y1: 0, x2: effGap + effLen, y2: 0 });
+  }
+
+  const circleRadius = Math.max(5, (gap + length * 0.55 + bloomPx * 0.45) * scale);
+  const dotRadius =
+    style === 'dot'
+      ? Math.max(2.2, effThick * 1.15)
+      : Math.max(1.5, effThick * 0.85);
+  const showDot = style === 'dot' || style === 'circle_dot' || centerDot;
+
+  return (
+    <svg
+      width="72"
+      height="72"
+      viewBox="-36 -36 72 72"
+      className="overflow-visible"
+      style={
+        outline
+          ? { filter: 'drop-shadow(0 0 1.2px rgba(15, 23, 42, 0.9))' }
+          : undefined
+      }
+    >
+      {isTrackingMode && (
+        <circle
+          cx="0"
+          cy="0"
+          r={Math.max(12, (gap + length + 4) * scale)}
+          fill="none"
+          stroke={isTrackingOnTarget ? activeColor : 'rgba(255, 255, 255, 0.38)'}
+          strokeWidth={isTrackingOnTarget ? 2.2 : 1.3}
+        />
+      )}
+
+      {/* Optional crisp dark under-outline */}
+      {outline && (
+        <g stroke="#0f172a" strokeLinecap="round" fill="none">
+          {arms.map((a, idx) => (
+            <line
+              key={`out-${idx}`}
+              x1={a.x1}
+              y1={a.y1}
+              x2={a.x2}
+              y2={a.y2}
+              strokeWidth={effThick + 1.8}
+            />
+          ))}
+          {style === 'circle_dot' && (
+            <circle cx="0" cy="0" r={circleRadius} strokeWidth={effThick + 1.8} />
+          )}
+          {showDot && (
+            <circle cx="0" cy="0" r={dotRadius + 0.9} fill="#0f172a" stroke="none" />
+          )}
+        </g>
+      )}
+
+      {/* Primary colored crosshair geometry */}
+      <g stroke={activeColor} strokeLinecap="round" fill="none">
+        {arms.map((a, idx) => (
+          <line
+            key={`arm-${idx}`}
+            x1={a.x1}
+            y1={a.y1}
+            x2={a.x2}
+            y2={a.y2}
+            strokeWidth={effThick}
+          />
+        ))}
+        {style === 'circle_dot' && (
+          <circle cx="0" cy="0" r={circleRadius} strokeWidth={effThick} />
+        )}
+        {showDot && (
+          <circle cx="0" cy="0" r={dotRadius} fill={activeColor} stroke="none" />
+        )}
+      </g>
+
+      {hitActive && (
+        <g
+          stroke={isHeadshotHit ? '#fbbf24' : '#ffffff'}
+          strokeWidth={isHeadshotHit ? 2.5 : 2}
+          strokeLinecap="round"
+        >
+          <line x1="-11" y1="-11" x2="-6" y2="-6" />
+          <line x1="11" y1="-11" x2="6" y2="-6" />
+          <line x1="-11" y1="11" x2="-6" y2="6" />
+          <line x1="11" y1="11" x2="6" y2="6" />
+          {isHeadshotHit && (
+            <circle
+              cx="0"
+              cy="0"
+              r="14"
+              fill="none"
+              stroke="#fbbf24"
+              strokeWidth="1.5"
+            />
+          )}
+        </g>
+      )}
+    </svg>
+  );
+};
 
 interface CrosshairProps {
   visible: boolean;
@@ -8,6 +160,14 @@ interface CrosshairProps {
   isTrackingMode: boolean;
   isTrackingOnTarget: boolean;
   sizeScale: number;
+  style: CrosshairStyle;
+  color: string;
+  thickness: number;
+  length: number;
+  gap: number;
+  centerDot: boolean;
+  outline: boolean;
+  dynamicBloom: boolean;
   isReloading: boolean;
   reloadProgress: number;
 }
@@ -20,16 +180,20 @@ export const Crosshair: React.FC<CrosshairProps> = ({
   isTrackingMode,
   isTrackingOnTarget,
   sizeScale,
+  style,
+  color,
+  thickness,
+  length,
+  gap,
+  centerDot,
+  outline,
+  dynamicBloom,
   isReloading,
   reloadProgress,
 }) => {
   if (!visible) return null;
 
-  const gap = (4 + bloomPx) * sizeScale;
-  const armLen = 7 * sizeScale;
-  const strokeW = Math.max(1.8, 2 * sizeScale);
   const reloadPct = Math.min(100, Math.max(0, Math.round(reloadProgress * 100)));
-  const isHeadshotHit = hitActive && hitZone === 'head';
 
   return (
     <div
@@ -37,83 +201,21 @@ export const Crosshair: React.FC<CrosshairProps> = ({
       aria-hidden="true"
     >
       <div className="relative flex items-center justify-center">
-        <svg
-          width="64"
-          height="64"
-          viewBox="-32 -32 64 64"
-          className="overflow-visible"
-          style={{ filter: 'drop-shadow(0 0 1px rgba(0, 0, 0, 0.85))' }}
-        >
-          {isTrackingMode && (
-            <circle
-              cx="0"
-              cy="0"
-              r={13 * sizeScale}
-              fill="none"
-              stroke={isTrackingOnTarget ? '#22c55e' : 'rgba(255, 255, 255, 0.38)'}
-              strokeWidth={isTrackingOnTarget ? 2.2 : 1.3}
-            />
-          )}
-
-          <line
-            x1="0"
-            y1={-gap}
-            x2="0"
-            y2={-(gap + armLen)}
-            stroke={isTrackingMode && isTrackingOnTarget ? '#22c55e' : '#ef4444'}
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-          />
-          <line
-            x1="0"
-            y1={gap}
-            x2="0"
-            y2={gap + armLen}
-            stroke={isTrackingMode && isTrackingOnTarget ? '#22c55e' : '#ef4444'}
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-          />
-          <line
-            x1={-gap}
-            y1="0"
-            x2={-(gap + armLen)}
-            y2="0"
-            stroke={isTrackingMode && isTrackingOnTarget ? '#22c55e' : '#ef4444'}
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-          />
-          <line
-            x1={gap}
-            y1="0"
-            x2={gap + armLen}
-            y2="0"
-            stroke={isTrackingMode && isTrackingOnTarget ? '#22c55e' : '#ef4444'}
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-          />
-          <circle
-            cx="0"
-            cy="0"
-            r={2.1 * sizeScale}
-            fill={isTrackingMode && isTrackingOnTarget ? '#22c55e' : '#ef4444'}
-          />
-
-          {hitActive && (
-            <g
-              stroke={isHeadshotHit ? '#fbbf24' : '#ffffff'}
-              strokeWidth={isHeadshotHit ? 2.5 : 2}
-              strokeLinecap="round"
-            >
-              <line x1="-11" y1="-11" x2="-6" y2="-6" />
-              <line x1="11" y1="-11" x2="6" y2="-6" />
-              <line x1="-11" y1="11" x2="-6" y2="6" />
-              <line x1="11" y1="11" x2="6" y2="6" />
-              {isHeadshotHit && (
-                <circle cx="0" cy="0" r="14" fill="none" stroke="#fbbf24" strokeWidth="1.5" />
-              )}
-            </g>
-          )}
-        </svg>
+        <CrosshairGraphic
+          style={style}
+          color={color}
+          thickness={thickness}
+          length={length}
+          gap={gap}
+          centerDot={centerDot}
+          outline={outline}
+          scale={sizeScale}
+          bloomPx={dynamicBloom ? bloomPx : 0}
+          hitActive={hitActive}
+          hitZone={hitZone}
+          isTrackingMode={isTrackingMode}
+          isTrackingOnTarget={isTrackingOnTarget}
+        />
 
         {isReloading && (
           <div

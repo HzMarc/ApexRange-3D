@@ -1,8 +1,19 @@
 import * as THREE from 'three';
+import { MapThemeId } from '../../types/game';
 import { createFloorTileTexture, createWallPanelTexture } from '../textures';
+
+export interface RoomThemeAtmosphere {
+  bgHex: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  keyIntensity: number;
+  rimIntensity: number;
+}
 
 export interface RoomBuildResult {
   group: THREE.Group;
+  applyTheme: (theme: MapThemeId) => RoomThemeAtmosphere;
   dispose: () => void;
 }
 
@@ -13,11 +24,44 @@ export const ROOM_BOUNDS = {
   maxZ: 5.4,
 };
 
-export function buildShootingRoom(maxAnisotropy: number): RoomBuildResult {
+export function getThemeAtmosphere(theme: MapThemeId): RoomThemeAtmosphere {
+  if (theme === 'tactical_dark') {
+    return {
+      bgHex: 0x0f172a,
+      hemiSky: 0x94a3b8,
+      hemiGround: 0x1e293b,
+      hemiIntensity: 0.58,
+      keyIntensity: 0.95,
+      rimIntensity: 0.72,
+    };
+  }
+  if (theme === 'grid_blueprint') {
+    return {
+      bgHex: 0x1e293b,
+      hemiSky: 0xcbd5e1,
+      hemiGround: 0x1e293b,
+      hemiIntensity: 0.68,
+      keyIntensity: 1.05,
+      rimIntensity: 0.65,
+    };
+  }
+  return {
+    bgHex: 0xdce1e8,
+    hemiSky: 0xf8fafc,
+    hemiGround: 0x94a3b8,
+    hemiIntensity: 0.9,
+    keyIntensity: 1.35,
+    rimIntensity: 0.55,
+  };
+}
+
+export function buildShootingRoom(
+  maxAnisotropy: number,
+  initialTheme: MapThemeId = 'studio',
+): RoomBuildResult {
   const group = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
-  const textures: THREE.Texture[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -28,9 +72,9 @@ export function buildShootingRoom(maxAnisotropy: number): RoomBuildResult {
     return m;
   };
 
-  const floorTex = createFloorTileTexture(maxAnisotropy);
-  const wallTex = createWallPanelTexture(maxAnisotropy);
-  textures.push(floorTex, wallTex);
+  let currentTheme: MapThemeId = initialTheme;
+  let floorTex = createFloorTileTexture(maxAnisotropy, initialTheme);
+  let wallTex = createWallPanelTexture(maxAnisotropy, initialTheme);
 
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -216,12 +260,66 @@ export function buildShootingRoom(maxAnisotropy: number): RoomBuildResult {
     group.add(bar);
   });
 
+  const applyThemeColors = (theme: MapThemeId) => {
+    if (theme === 'tactical_dark') {
+      targetWallMat.color.setHex(0x131b29);
+      trimMat.color.setHex(0x0f172a);
+      pilasterMat.color.setHex(0x1e293b);
+      ceilingMat.color.setHex(0x0f172a);
+      lightPanelMat.color.setHex(0x94a3b8);
+      lightPanelMat.emissive.setHex(0x64748b);
+      lightPanelMat.emissiveIntensity = 0.45;
+      laneMarkerMat.color.setHex(0x334155);
+      frontWall.material = targetWallMat;
+    } else if (theme === 'grid_blueprint') {
+      targetWallMat.color.setHex(0x1f2d40);
+      trimMat.color.setHex(0x1e293b);
+      pilasterMat.color.setHex(0x28384f);
+      ceilingMat.color.setHex(0x162030);
+      lightPanelMat.color.setHex(0xcbd5e1);
+      lightPanelMat.emissive.setHex(0x94a3b8);
+      lightPanelMat.emissiveIntensity = 0.55;
+      laneMarkerMat.color.setHex(0x47658c);
+      frontWall.material = wallMat;
+    } else {
+      targetWallMat.color.setHex(0xc9cfd8);
+      trimMat.color.setHex(0x4b5563);
+      pilasterMat.color.setHex(0xd8dde5);
+      ceilingMat.color.setHex(0xe3e7ed);
+      lightPanelMat.color.setHex(0xffffff);
+      lightPanelMat.emissive.setHex(0xf8fafc);
+      lightPanelMat.emissiveIntensity = 0.75;
+      laneMarkerMat.color.setHex(0x94a3b8);
+      frontWall.material = targetWallMat;
+    }
+  };
+
+  applyThemeColors(initialTheme);
+
   return {
     group,
+    applyTheme: (theme: MapThemeId) => {
+      if (theme !== currentTheme) {
+        currentTheme = theme;
+        const oldFloor = floorTex;
+        const oldWall = wallTex;
+        floorTex = createFloorTileTexture(maxAnisotropy, theme);
+        wallTex = createWallPanelTexture(maxAnisotropy, theme);
+        floorMat.map = floorTex;
+        wallMat.map = wallTex;
+        floorMat.needsUpdate = true;
+        wallMat.needsUpdate = true;
+        oldFloor.dispose();
+        oldWall.dispose();
+      }
+      applyThemeColors(theme);
+      return getThemeAtmosphere(theme);
+    },
     dispose: () => {
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
-      textures.forEach((t) => t.dispose());
+      floorTex.dispose();
+      wallTex.dispose();
     },
   };
 }

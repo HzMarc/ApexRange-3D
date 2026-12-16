@@ -47,7 +47,7 @@ Cada arma cuenta con cadencia, retroceso de cámara/modelo, tiempo de recarga y 
 
 | Acción | Control |
 | --- | --- |
-| Moverse | `W` `A` `S` `D` |
+| Apuntar | `Ratón` |
 | Apuntar con mira (ADS) | `Clic derecho` |
 | Disparar | `Clic izquierdo` |
 | Recargar | `R` |

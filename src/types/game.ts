@@ -86,12 +86,48 @@ export interface SessionTimelinePoint {
   misses: number;
 }
 
+export type GameSensPresetId =
+  | 'apexrange'
+  | 'valorant'
+  | 'cs2'
+  | 'apex'
+  | 'ow2';
+
+export type CrosshairStyle = 'cross' | 'dot' | 't_cross' | 'circle_dot';
+
+export type MapThemeId = 'studio' | 'tactical_dark' | 'grid_blueprint';
+
+export type TargetColorId = 'orange' | 'cyan' | 'lime' | 'magenta' | 'red';
+
+export interface PlayerSettings {
+  sensitivity: number;
+  dpi: number;
+  adsMultiplier: number;
+  sensGame: GameSensPresetId;
+  crosshairScale: number;
+  crosshairStyle: CrosshairStyle;
+  crosshairColor: string;
+  crosshairThickness: number;
+  crosshairLength: number;
+  crosshairGap: number;
+  crosshairCenterDot: boolean;
+  crosshairOutline: boolean;
+  crosshairDynamic: boolean;
+  mapTheme: MapThemeId;
+  targetColor: TargetColorId;
+  showWeapon: boolean;
+  fov: number;
+  volume: number;
+  muted: boolean;
+}
+
 export interface AimStats {
   phase: GamePhase;
   level: number;
   sessionIndex: number;
   sessionMode: SessionMode;
   sessionName: string;
+  isCustomSession: boolean;
   weaponId: WeaponId;
   ammoInMag: number;
   magSize: number;
@@ -111,6 +147,9 @@ export interface AimStats {
   bestStreak: number;
   accuracy: number;
   avgReactionMs: number;
+  minReactionMs: number;
+  maxReactionMs: number;
+  hitsPerMinute: number;
   trackingPercent: number;
   isTrackingOnTarget: boolean;
   lastHitZone: 'head' | 'body' | null;
@@ -142,6 +181,122 @@ export interface GlobalPlayerStats {
   lastSession: { level: number; sessionIndex: number } | null;
 }
 
+export type RankTierId =
+  | 'hierro'
+  | 'bronce'
+  | 'plata'
+  | 'oro'
+  | 'platino'
+  | 'diamante'
+  | 'maestro'
+  | 'apex';
+
+export interface SkillRatings {
+  overall: number;
+  precision: number;
+  speed: number;
+  tracking: number;
+  tierId: RankTierId;
+  tierLabel: string;
+  tierColor: string;
+  nextTierLabel: string | null;
+  progressPercent: number;
+  pointsToNext: number;
+}
+
+export interface DailyMetrics {
+  sessionsToday: number;
+  hitsToday: number;
+  headshotsToday: number;
+  bestAccuracyToday: number;
+  bestScoreToday: number;
+  bestStreakToday: number;
+  bestTrackingToday: number;
+  bestReactionMsToday: number;
+}
+
+export interface PlayerProgression {
+  xp: number;
+  unlockedAchievements: string[];
+  dailyDate: string | null;
+  dailyMetrics: DailyMetrics;
+  completedDailyIds: string[];
+}
+
+export type DailyChallengeId =
+  | 'daily_sessions_3'
+  | 'daily_accuracy_75'
+  | 'daily_headshots_15'
+  | 'daily_score_1200'
+  | 'daily_reaction_380'
+  | 'daily_tracking_55'
+  | 'daily_streak_12'
+  | 'daily_hits_120'
+  | 'daily_sessions_5';
+
+export interface DailyChallengeStatus {
+  id: DailyChallengeId;
+  title: string;
+  description: string;
+  currentValue: number;
+  targetValue: number;
+  unit: string;
+  rewardXp: number;
+  completed: boolean;
+  progressPercent: number;
+}
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  description: string;
+  xpReward: number;
+  category: 'precision' | 'speed' | 'tracking' | 'habit';
+}
+
+export interface WarmupPlaylistStep {
+  sessionIndex: number;
+  durationSeconds: number;
+}
+
+export interface WarmupPlaylistDef {
+  id: string;
+  title: string;
+  subtitle: string;
+  totalMinutesLabel: string;
+  steps: WarmupPlaylistStep[];
+}
+
+export interface ActivePlaylistState {
+  playlistId: string;
+  title: string;
+  level: number;
+  stepIndex: number;
+  steps: WarmupPlaylistStep[];
+  accumulatedScore: number;
+  accumulatedAccuracySum: number;
+  completedSteps: number;
+}
+
+export interface LeaderboardSessionBest {
+  score: number;
+  accuracy: number;
+  trackingPercent: number;
+}
+
+export interface LeaderboardProfileEntry {
+  uid: string;
+  nickname: string;
+  rankId: RankTierId;
+  rankScore: number;
+  totalScore: number;
+  totalSessions: number;
+  bestAccuracy: number;
+  playerLevel: number;
+  sessionScores: Record<string, LeaderboardSessionBest>;
+  isPublic: boolean;
+}
+
 export interface UserAccountProfile {
   uid: string;
   nickname: string;
@@ -150,4 +305,7 @@ export interface UserAccountProfile {
   providers: string[];
   recordsMap: SessionRecordsMap;
   globalStats: GlobalPlayerStats;
+  settings?: PlayerSettings;
+  progression?: PlayerProgression;
 }
+
